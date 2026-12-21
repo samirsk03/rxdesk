@@ -1,76 +1,138 @@
-# RxDesk — multi-pharmacy SaaS prototype (v0.3)
+# RxDesk — WhatsApp-first pharmacy operations
 
-RxDesk is being built as a WhatsApp-first pharmacy workflow:
+RxDesk is a multi-pharmacy SaaS prototype with two separate experiences:
 
-- **Pharmacy owners and staff** use the RxDesk web admin workspace to manage medicines, stock, prices and (in later milestones) prescription verification and orders.
-- **Customers** interact with the pharmacy through WhatsApp only. There is no customer-facing RxDesk website, app or login portal in the product direction.
-- AI extraction is a draft aid only. A pharmacist must verify every prescription line before any stock check, customer selection, quote, order or payment.
+- **Pharmacy owners and staff** use the RxDesk web workspace to manage their pharmacy account, medicines, stock and prices.
+- **Customers** interact with their pharmacy through WhatsApp. There is no customer-facing RxDesk website, app or login portal in the product direction.
+- AI prescription extraction is a draft aid only. A pharmacist must verify every line before any stock check, customer selection, quote, order or payment.
 
-This repository is an early development prototype, not a production pharmacy system. The current demo uses two synthetic pharmacy tenants, in-memory inventory and local demo tokens. Node.js 22.16+; no external dependencies. The intended production stack is React/Vite, Express and MongoDB.
+This repository is an early development build, not a production pharmacy system. It now uses MongoDB for pharmacy accounts, owner accounts, sessions and inventory. The WhatsApp test webhook remains a separate service and is not yet connected to registered pharmacy accounts or inventory.
 
-## Local pharmacy admin demo (Windows PowerShell)
+## Local setup
 
-```powershell
-git clone https://github.com/samirsk03/rxdesk.git
-cd rxdesk
+Requirements: Node.js 22.16+ and a MongoDB deployment that supports transactions. MongoDB Atlas is the recommended option for this stage because Atlas clusters run as replica sets.
+
+### 1. Create a MongoDB Atlas database
+
+1. Create a MongoDB Atlas project and a cluster.
+2. Create a database user with read/write access to the database you will use for RxDesk.
+3. In Network Access, allow your current development IP address. Avoid allowing access from every IP address for a real deployment.
+4. Copy the cluster connection string. Replace the username, password and database name as required. If the password contains special characters, URL-encode them.
+5. Keep the connection string private. Never paste it into chat, commit it, or expose it in frontend code.
+
+### 2. Configure the project
+
+In PowerShell, from the project folder:
+
+~~~powershell
+Copy-Item .env.example .env
+notepad .env
+~~~
+
+Set these values in .env:
+
+~~~env
+MONGO_URI=mongodb+srv://YOUR_DB_USER:YOUR_URL_ENCODED_PASSWORD@YOUR_CLUSTER.mongodb.net/?retryWrites=true&w=majority
+MONGO_DB_NAME=rxdesk
+HOST=127.0.0.1
+PORT=3000
+~~~
+
+Keep the other optional integration settings blank until you are ready to configure them. The .env file is ignored by Git.
+
+### 3. Install, test and start
+
+~~~powershell
+npm install
 npm test
 npm start
-```
+~~~
 
-Open http://127.0.0.1:3000. The page is the **pharmacy admin workspace** (not a customer portal).
+Open http://127.0.0.1:3000.
 
-1. Choose Green Cross or City Care from the pharmacy selector.
-2. Copy that pharmacy's demo admin token from the server terminal and paste it into the sign-in screen.
-3. Use Overview to see catalogue size, stock units, low-stock items, out-of-stock items and an estimated stock value.
-4. Use Inventory to search/filter medicines, add/edit/remove rows, download the CSV template, import stock or export the current catalogue.
-5. Select **Save changes** to write your draft inventory to the local demo API.
+If the database connection is valid, RxDesk will create the required indexes automatically and show the pharmacy sign-in and registration screen. The first registration creates a pharmacy and its owner account. There are no preloaded demo pharmacies or terminal admin tokens in this version.
 
-### Inventory CSV format
+## Pharmacy registration and login
 
-The template contains these required columns:
+The registration form collects:
 
-| Column | Meaning |
+- Pharmacy name and owner/authorised contact name
+- Business email and mobile number
+- Pharmacy street address, city, state and Indian PIN code
+- Optional drug licence number
+- A password of 12–128 characters
+
+A 10-digit Indian mobile number is normalized to the +91 country format. Other mobile numbers must be entered in international format.
+
+On successful registration, RxDesk creates a pharmacy tenant and an owner account in one MongoDB transaction, then signs the owner in. Business email addresses are unique across the platform. The password is hashed with Node.js scrypt; plaintext passwords are never stored. Login uses an opaque, seven-day HTTP-only, SameSite cookie. Only a SHA-256 hash of the session token is stored in MongoDB, and expired sessions are removed by a TTL index.
+
+The drug licence number is stored with status **unverified**. RxDesk does not currently verify licences or business identity. Email verification, password reset, two-factor authentication, staff invitations and role management are not implemented yet.
+
+## MongoDB data model
+
+The admin service creates these collections and indexes:
+
+| Collection | Purpose |
 |---|---|
-| SKU | Unique pharmacy stock code or barcode |
-| Name | Medicine/brand name |
-| Strength | Exact strength, e.g. 500 mg |
-| Form | Dosage form, e.g. tablet, capsule, syrup |
-| Unit | Selling unit, e.g. strip, tablet, bottle |
-| Stock | Number of selling units currently in stock |
-| Price (INR) | Selling price per selling unit, in rupees |
+| pharmacies | Pharmacy profile, address, licence details and account status |
+| users | Owner login, password hash, role and pharmacy relationship |
+| inventory | Medicine records, each scoped to one pharmacy |
+| sessions | Hashed login tokens and expiry timestamps |
 
-CSV import previews rows before applying them. Valid rows are imported; rows with errors are skipped and shown in the preview. A matching SKU updates the existing item; a new SKU adds an item. The pharmacy user must still select **Save changes** to update the demo inventory. Prices are converted to integer paise by the application. Keep stock quantities and selling units consistent—for example, if the price is per strip, stock must also be counted in strips.
+The inventory collection has a unique compound index on pharmacyId + sku. The server derives the pharmacy ID from the authenticated session; the browser cannot choose another pharmacy by sending a different tenant ID. Inventory reads and writes are always scoped to that authenticated pharmacy.
 
-The local demo token is printed in the terminal. Tokens and inventory reset on restart. This is not production authentication or durable storage. The local demo server binds to loopback only and must not be exposed publicly.
+Registration and full-catalogue inventory saves use MongoDB transactions. Use Atlas or another MongoDB replica-set deployment; a standalone local MongoDB server does not support these multi-document transactions.
+
+## Inventory
+
+After signing in, the owner can:
+
+- View SKU count, total stock units, low-stock and out-of-stock counts, and estimated inventory value
+- Search and filter the pharmacy's inventory
+- Add, edit and remove medicine rows
+- Download the CSV template, preview/import CSV rows and export the catalogue
+- Save changes to MongoDB; data remains after the Node server restarts
+
+CSV columns: SKU, Name, Strength, Form, Unit, Stock, Price (INR).
+
+Use a consistent selling unit. If price is per strip, stock must also be counted in strips. SKU uniqueness is case-insensitive within each pharmacy. Prices are stored as integer paise.
+
+## Admin API
+
+- POST /api/auth/register — create pharmacy and owner account
+- POST /api/auth/login — sign in
+- GET /api/auth/me — restore the current session
+- POST /api/auth/logout — revoke the current session
+- GET /api/inventory — read the signed-in pharmacy's inventory
+- PUT /api/inventory — replace the signed-in pharmacy's inventory snapshot
+- GET /health — service and database health check
+
+The admin server binds to loopback by default. For a hosted deployment, configure HTTPS, set HOST=0.0.0.0, set PUBLIC_APP_URL to the exact HTTPS origin, and use production secure cookies. Do not expose a local development server publicly.
 
 ## WhatsApp Cloud API test service
 
-This separate service supports approved test recipients. It can read synthetic test images when Vision is configured; it is not yet connected to the admin inventory, pharmacist queue, customer selection or order workflow. Review https://whatsappbusiness.com/policy/ before expansion.
+The WhatsApp test webhook is intentionally separate from the admin application. It currently supports approved synthetic test recipients and AI draft reading only; it does not create a pharmacy admin prescription record, look up inventory, create orders or collect payments.
 
-1. Create a Meta app at https://developers.facebook.com/apps/ with WhatsApp business messaging. Use Meta's test phone number and verify your recipient number.
-2. Copy the test access token, Phone Number ID, supported Graph API version and app secret. Generate a verification token locally using Node crypto randomBytes(32). Never share credentials in chat or commit them.
-3. Set WHATSAPP_ACCESS_TOKEN, META_APP_SECRET, WHATSAPP_VERIFY_TOKEN, WHATSAPP_GRAPH_VERSION and WHATSAPP_TENANTS_JSON in the hosting environment. For AI image reading, also set OPENAI_API_KEY and OPENAI_MODEL. Keep both API keys server-side. The JSON keys are actual phone number IDs; each tenant includes slug, name and testRecipients (international digits, without +). The WhatsApp API token must be authorized for each configured number.
-4. Run npm test and npm run start:whatsapp. Use a dedicated HTTPS test service on Render with build command npm test and start command npm run start:whatsapp. Do not expose npm start publicly. PORT is set by the host; locally use different ports for the two processes.
-5. In Meta's WhatsApp webhook configuration, set the callback to https://YOUR-TEST-SERVICE/webhooks/whatsapp, enter your verification token, verify, subscribe to messages, and ensure the app is subscribed to the test WABA. GET /health checks the service.
-6. Send Hi from your approved recipient. To test image reading, send only a synthetic image from an approved recipient after Vision is configured. RxDesk returns a draft list of visible medicine names, strengths, forms and quantities. A pharmacist must verify every line. This is not a quote, stock check, order or payment.
+1. Create a Meta app with WhatsApp business messaging.
+2. Configure a Meta test number and an approved test recipient.
+3. Set WHATSAPP_ACCESS_TOKEN, META_APP_SECRET, WHATSAPP_VERIFY_TOKEN, WHATSAPP_GRAPH_VERSION and WHATSAPP_TENANTS_JSON in the hosting environment.
+4. For image reading, also set OPENAI_API_KEY and OPENAI_MODEL.
+5. Run npm run start:whatsapp as a separate HTTPS service. Do not use the admin service as the public webhook endpoint.
+6. Use only synthetic images. The webhook returns a draft transcription; a pharmacist must verify every line.
 
-### WhatsApp image handling and privacy
+Image bytes are retrieved into memory, checked and passed to the Vision extractor. They are not written to MongoDB or disk by the WhatsApp service. Provider retention and processing terms must be reviewed before any real-data use.
 
-- Meta sends a media ID in the webhook. RxDesk retrieves the image over HTTPS into temporary memory, checks the MIME type, size and SHA-256 checksum, then passes it to the Vision extractor.
-- RxDesk does not write the image to Render disk, a local uploads folder or MongoDB. The temporary image data is eligible for release after processing; application code cannot guarantee immediate physical erasure from process memory.
-- The Vision extractor sends the image to the OpenAI Responses API with store:false. This setting does not guarantee zero provider retention. Review the provider's current data controls and terms before any real-data pilot.
-- Use synthetic test images only. Do not send real prescriptions or patient information to this test service.
+## Before a real-world pilot or production launch
 
-## Next milestones
+This increment establishes persistent pharmacy accounts and tenant-scoped inventory, but it is not a production-ready pharmacy SaaS. Before entering real patient information or processing real prescriptions, add and review:
 
-- Replace demo tokens and in-memory inventory with secure pharmacy accounts, role-based access, MongoDB persistence and tenant-scoped indexes.
-- Add a pharmacist prescription-review queue to the admin workspace, connected to the WhatsApp image-reading service.
-- Connect verified prescription lines to that pharmacy's inventory and prices.
-- Build the customer selection and quantity experience using WhatsApp interactive messages/Flows only; no customer portal.
-- Add pharmacist-approved quote, order confirmation, payment and fulfilment updates through the supported WhatsApp/payment integrations.
-- Add pharmacy onboarding, per-pharmacy WhatsApp connection, consent/retention controls, audit logs, security review and production deployment.
-- Evaluate AI extraction against pharmacist-verified synthetic or properly anonymised samples.
+- Email verification, password reset, MFA, login throttling and account recovery
+- Pharmacy and drug-licence verification, owner/staff onboarding and role permissions
+- Audit logs, backups, retention/deletion policies, encryption and incident response
+- Production security review, privacy/consent flows and applicable legal/regulatory requirements
+- A pharmacist prescription-review queue connected to WhatsApp
+- Verified prescription lines linked to the correct pharmacy inventory
+- WhatsApp interactive item selection, pharmacist-approved quotes, order confirmation and payment workflow
+- Per-pharmacy WhatsApp onboarding and encrypted Meta credentials
 
-## Limitations
-
-This is not a production pharmacy system or medical advice tool. The admin demo uses fictional inventory, no persistent database and no real customer records. The WhatsApp service is a test-only image-reading flow and does not yet create an admin prescription record or connect to inventory. Exact inventory matching is not clinical validation; AI can misread medicine details. Pharmacist verification is required before any stock decision, quote, customer selection, payment or dispensing. No stock is reserved by the current demo. Add durable queues, per-tenant secret management, idempotency, monitoring and appropriate privacy/security controls before any real-data pilot. No production Meta or Vision credentials are included in the repository.
+Do not enter real prescriptions, patient details or other sensitive health information into this development build. Do not use AI output as a dispensing instruction, substitute recommendation or clinical decision.
