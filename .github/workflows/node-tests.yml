@@ -5,9 +5,11 @@ on:
     branches:
       - main
       - feature/whatsapp-image-receive
+      - feature/mongodb-pharmacy-registration
   pull_request:
     branches:
       - main
+      - feature/pharmacy-admin-panel
 
 permissions:
   contents: read
@@ -22,5 +24,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22.16.0
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
       - name: Run tests
         run: npm test
