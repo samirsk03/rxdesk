@@ -14,10 +14,8 @@
       <span><strong>RxDesk</strong><small>PHARMACY OPERATIONS</small></span>
     </a>
     <div class="topbar-actions">
-      <span class="environment-pill"><span class="environment-dot"></span> DEMO WORKSPACE</span>
-      <label class="pharmacy-switcher">PHARMACY
-        <select id="pharmacy" aria-label="Choose demo pharmacy"></select>
-      </label>
+      <span class="environment-pill"><span class="environment-dot"></span> MONGODB WORKSPACE</span>
+      <span id="currentPharmacy" class="current-pharmacy" hidden></span>
       <button id="logout" class="quiet-button" hidden>Sign out</button>
     </div>
   </header>
@@ -42,16 +40,67 @@
       <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 
       <section id="loginView" class="login-wrap">
-        <div class="login-card">
+        <div class="login-card auth-card">
           <div class="login-symbol">Rx</div>
           <p class="eyebrow">PHARMACY WORKSPACE</p>
-          <h1>Welcome back.</h1>
-          <p class="login-copy">Sign in to manage your pharmacy inventory and pricing.</p>
-          <label class="form-label" for="adminToken">Demo admin token</label>
-          <input id="adminToken" type="password" autocomplete="off" placeholder="Paste the token from your server terminal">
-          <p class="helper-text">For this prototype, the local demo token is printed when you start the server. Authentication and persistent pharmacy accounts are part of the production foundation.</p>
-          <button id="login" class="button button-primary button-wide">Open pharmacy workspace</button>
-          <div class="login-foot"><span class="status-dot"></span> Demo environment · No real pharmacy or patient data</div>
+          <h1>Welcome to RxDesk.</h1>
+          <p class="login-copy">Register your pharmacy or sign in to manage its operations.</p>
+
+          <div class="auth-tabs" role="tablist" aria-label="Account access">
+            <button id="loginTab" class="auth-tab active" type="button" role="tab" aria-selected="true">Sign in</button>
+            <button id="registerTab" class="auth-tab" type="button" role="tab" aria-selected="false">Register pharmacy</button>
+          </div>
+
+          <form id="loginForm">
+            <label class="form-label" for="loginEmail">Business email
+              <input id="loginEmail" type="email" autocomplete="username" maxlength="254" required placeholder="you@pharmacy.com">
+            </label>
+            <label class="form-label auth-field" for="loginPassword">Password
+              <input id="loginPassword" type="password" autocomplete="current-password" maxlength="128" required placeholder="Your password">
+            </label>
+            <button class="button button-primary button-wide" type="submit">Sign in to RxDesk</button>
+          </form>
+
+          <form id="registerForm" hidden>
+            <div class="registration-grid">
+              <label class="form-label" for="pharmacyName">Pharmacy name
+                <input id="pharmacyName" maxlength="120" required autocomplete="organization" placeholder="e.g. Green Cross Pharmacy">
+              </label>
+              <label class="form-label" for="ownerName">Owner / authorised contact
+                <input id="ownerName" maxlength="100" required autocomplete="name" placeholder="Full name">
+              </label>
+              <label class="form-label" for="registerEmail">Business email
+                <input id="registerEmail" type="email" maxlength="254" required autocomplete="email" placeholder="you@pharmacy.com">
+              </label>
+              <label class="form-label" for="registerPhone">Mobile number
+                <input id="registerPhone" type="tel" maxlength="24" required autocomplete="tel" placeholder="+91 98765 43210">
+              </label>
+              <label class="form-label registration-wide" for="addressLine1">Pharmacy address
+                <input id="addressLine1" maxlength="200" required autocomplete="street-address" placeholder="Shop / building, street and area">
+              </label>
+              <label class="form-label" for="city">City
+                <input id="city" maxlength="100" required autocomplete="address-level2" placeholder="Pune">
+              </label>
+              <label class="form-label" for="state">State
+                <input id="state" maxlength="100" required autocomplete="address-level1" placeholder="Maharashtra">
+              </label>
+              <label class="form-label" for="postalCode">PIN code
+                <input id="postalCode" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required autocomplete="postal-code" placeholder="411001">
+              </label>
+              <label class="form-label" for="drugLicenseNumber">Drug licence number <span class="optional-label">Optional</span>
+                <input id="drugLicenseNumber" maxlength="60" placeholder="Enter licence number">
+              </label>
+              <label class="form-label" for="registerPassword">Create password
+                <input id="registerPassword" type="password" minlength="12" maxlength="128" required autocomplete="new-password" placeholder="At least 12 characters">
+              </label>
+              <label class="form-label" for="confirmPassword">Confirm password
+                <input id="confirmPassword" type="password" minlength="12" maxlength="128" required autocomplete="new-password" placeholder="Enter it again">
+              </label>
+            </div>
+            <p class="helper-text">Your pharmacy gets a separate account and inventory. Drug licence details are stored as unverified until a formal verification process is added.</p>
+            <button class="button button-primary button-wide" type="submit">Create pharmacy account</button>
+          </form>
+          <div class="login-foot"><span class="status-dot"></span> Pharmacy data is stored separately in MongoDB</div>
         </div>
       </section>
 
