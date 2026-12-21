@@ -1,6 +1,6 @@
 {
-  "name": "pharmacy-saas-starter",
-  "version": "0.2.0",
+  "name": "rxdesk",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,9 @@
     "start:whatsapp": "node --env-file-if-exists=.env src/whatsapp-server.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.16.0"
+  },
+  "dependencies": {
+    "mongodb": "^6.20.0"
   }
 }
