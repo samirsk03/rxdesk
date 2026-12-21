@@ -7,3 +7,5 @@ test('duplicate prescription lines cannot overcount stock',()=>{const q=quote(in
 test('ambiguous SKU requires review',()=>{const q=quote([...inv,{...inv[0],sku:'duplicate'}],[sample[0]]);assert.equal(q.lines[0].status,'review');});
 test('reject invalid inventory and quantity',()=>{assert.throws(()=>validateInventory([{...inv[0],pricePaise:-1}]));assert.throws(()=>validateInventory([inv[0],inv[0]]));assert.throws(()=>quote(inv,[{...sample[0],quantity:1.5}]));});
 test('reject invalid image signatures',()=>assert.throws(()=>validateImage('data:image/png;base64,SGVsbG8gd29ybGQh')));
+
+test('reject duplicate SKUs regardless of letter case',()=>assert.throws(()=>validateInventory([{...inv[0],sku:'med-1'},{...inv[0],sku:'MED-1'}])));
