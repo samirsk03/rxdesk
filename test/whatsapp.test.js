@@ -66,7 +66,7 @@ async function run(fn, overrides = {}) {
     verifyToken: 'verify',
     appSecret: secret,
     tenants,
-    send: async message => calls.push(message),
+    send: overrides.send ?? (async message => calls.push(message)),
     downloadImage,
     readImage
   });
@@ -138,6 +138,38 @@ test('Vision failure returns a safe reply without exposing provider errors', () 
     assert.equal(calls[0].text.includes('private provider error'), false);
   }, {
     readImage: async () => { throw Error('private provider error'); }
+  }));
+
+test('outgoing WhatsApp send failure is logged safely and returns 502 for Meta retry', () =>
+  run(async ({ post }) => {
+    const logs = [];
+    const originalError = console.error;
+    console.error = (...args) => logs.push(args);
+    try {
+      const response = await post(event('101', '919999999999', 'image'));
+      assert.equal(response.status, 502);
+      const entry = logs.find(([message]) => message === 'RxDesk WhatsApp reply send failed');
+      assert.ok(entry);
+      assert.deepEqual(entry[1], {
+        stage: 'whatsapp_reply_send',
+        errorName: 'Error',
+        errorCode: 'META_MESSAGE_SEND_FAILED',
+        status: 401,
+        providerCode: 190
+      });
+      assert.equal(JSON.stringify(logs).includes('private provider detail'), false);
+    } finally {
+      console.error = originalError;
+    }
+  }, {
+    downloadImage: async () => { throw Error('private image detail'); },
+    send: async () => {
+      const error = Error('private provider detail');
+      error.code = 'META_MESSAGE_SEND_FAILED';
+      error.status = 401;
+      error.providerCode = 190;
+      throw error;
+    }
   }));
 
 test('when Vision is not configured, image media is not downloaded', () =>
@@ -215,6 +247,27 @@ test('Graph media downloader rejects untrusted media hosts', async () => {
   );
 });
 
+test('Graph media lookup failure keeps safe HTTP and provider error codes', async () => {
+  const download = graphMediaDownloader({
+    token: 'test-token',
+    version: 'v25.0',
+    fetcher: async () => new Response(JSON.stringify({
+      error: { message: 'private provider detail', code: 190, error_subcode: 123 }
+    }), { status: 401, headers: { 'content-type': 'application/json' } })
+  });
+
+  const error = await assert.rejects(() => download({
+    mediaId: 'media123',
+    mimeType: 'image/png',
+    sha256: 'a'.repeat(64)
+  }));
+  assert.equal(error.code, 'META_MEDIA_LOOKUP_FAILED');
+  assert.equal(error.status, 401);
+  assert.equal(error.providerCode, 190);
+  assert.equal(error.providerSubcode, 123);
+  assert.equal(error.message, 'Meta media lookup failed');
+});
+
 test('Graph send request uses configured version and correct recipient', async () => {
   let request;
   const send = graphSender({
@@ -229,6 +282,27 @@ test('Graph send request uses configured version and correct recipient', async (
   assert.equal(request.url, 'https://graph.facebook.com/v99.0/101/messages');
   assert.equal(JSON.parse(request.options.body).to, '919999999999');
   assert.equal(request.options.headers.Authorization, 'Bearer secret');
+});
+
+test('Graph send failure keeps safe HTTP and provider error codes', async () => {
+  const send = graphSender({
+    token: 'secret',
+    version: 'v25.0',
+    fetcher: async () => new Response(JSON.stringify({
+      error: { message: 'private provider detail', code: 131047, error_subcode: 10 }
+    }), { status: 400, headers: { 'content-type': 'application/json' } })
+  });
+
+  const error = await assert.rejects(() => send({
+    phone: '101',
+    to: '919999999999',
+    text: 'Synthetic test reply'
+  }));
+  assert.equal(error.code, 'META_MESSAGE_SEND_FAILED');
+  assert.equal(error.status, 400);
+  assert.equal(error.providerCode, 131047);
+  assert.equal(error.providerSubcode, 10);
+  assert.equal(error.message, 'Meta message send failed');
 });
 
 test('Vision reply flags unclear fields and caps the number of displayed lines', () => {
