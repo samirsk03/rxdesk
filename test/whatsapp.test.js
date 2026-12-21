@@ -132,12 +132,12 @@ test('image is retrieved in memory, read by Vision and returned as a draft', () 
 
 test('Vision failure returns a safe reply without exposing provider errors', () =>
   run(async ({ post, calls }) => {
-    await post(event('101', '919999999999', 'image'), {
-      readImage: async () => { throw Error('private provider error'); }
-    });
+    await post(event('101', '919999999999', 'image'));
     assert.equal(calls.length, 1);
     assert.match(calls[0].text, /could not complete the AI reading/);
     assert.equal(calls[0].text.includes('private provider error'), false);
+  }, {
+    readImage: async () => { throw Error('private provider error'); }
   }));
 
 test('when Vision is not configured, image media is not downloaded', () =>
