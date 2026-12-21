@@ -14,8 +14,7 @@ const PASSWORD_KEY_LENGTH = 64;
 const PASSWORD_MAX_MEMORY = 64 * 1024 * 1024;
 export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 
-const cleanText = (value, max) =>
-  typeof value === 'string' ? value.trim().slice(0, max) : '';
+const cleanText = value => typeof value === 'string' ? value.trim() : '';
 
 export function normalizeEmail(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -33,25 +32,26 @@ export function validateRegistration(input) {
     throw new Error('Enter the pharmacy and owner details.');
   }
 
-  const pharmacyName = cleanText(input.pharmacyName, 120);
-  const ownerName = cleanText(input.ownerName, 100);
+  const pharmacyName = cleanText(input.pharmacyName);
+  const ownerName = cleanText(input.ownerName);
   const email = normalizeEmail(input.email);
   const phone = normalizePhone(input.phone);
-  const addressLine1 = cleanText(input.addressLine1, 200);
-  const city = cleanText(input.city, 100);
-  const state = cleanText(input.state, 100);
-  const postalCode = cleanText(input.postalCode, 10);
-  const drugLicenseNumber = cleanText(input.drugLicenseNumber, 60);
+  const addressLine1 = cleanText(input.addressLine1);
+  const city = cleanText(input.city);
+  const state = cleanText(input.state);
+  const postalCode = cleanText(input.postalCode);
+  const drugLicenseNumber = cleanText(input.drugLicenseNumber);
   const password = typeof input.password === 'string' ? input.password : '';
 
-  if (pharmacyName.length < 2) throw new Error('Enter the pharmacy name.');
-  if (ownerName.length < 2) throw new Error('Enter the owner or authorised contact name.');
+  if (pharmacyName.length < 2 || pharmacyName.length > 120) throw new Error('Enter a pharmacy name up to 120 characters.');
+  if (ownerName.length < 2 || ownerName.length > 100) throw new Error('Enter an owner or authorised contact name up to 100 characters.');
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Enter a valid business email address.');
   }
-  if (addressLine1.length < 4) throw new Error('Enter the pharmacy street address.');
-  if (city.length < 2 || state.length < 2) throw new Error('Enter the city and state.');
+  if (addressLine1.length < 4 || addressLine1.length > 200) throw new Error('Enter a pharmacy street address up to 200 characters.');
+  if (city.length < 2 || city.length > 100 || state.length < 2 || state.length > 100) throw new Error('Enter a valid city and state.');
   if (!/^\d{6}$/.test(postalCode)) throw new Error('Enter a valid 6-digit Indian PIN code.');
+  if (drugLicenseNumber.length > 60) throw new Error('Drug licence number must be 60 characters or fewer.');
   if (password.length < 12 || password.length > 128) {
     throw new Error('Use a password between 12 and 128 characters.');
   }
