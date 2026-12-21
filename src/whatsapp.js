@@ -240,11 +240,21 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
       if (message.kind === 'image') {
         let reply = IMAGE_NOT_CONFIGURED_REPLY;
         if (readImage) {
+          let stage = 'meta_media_download';
           try {
             const imageDataUrl = await downloadImage(message.image);
+            stage = 'openai_vision_read';
             const medicines = await readImage(imageDataUrl);
+            stage = 'format_vision_reply';
             reply = formatVisionReply(medicines);
-          } catch {
+          } catch (error) {
+            // Log only the failed stage, error class and HTTP status. Never log
+            // provider response bodies, image data, tokens or patient content.
+            console.error('RxDesk image processing failed', {
+              stage,
+              errorName: typeof error?.name === 'string' ? error.name.slice(0, 40) : 'Error',
+              ...(Number.isInteger(error?.status) ? { status: error.status } : {})
+            });
             reply = IMAGE_READING_FAILED_REPLY;
           }
         }
