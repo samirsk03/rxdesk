@@ -1,10 +1,11 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
+import { validateLines } from './core.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const IMAGE_RECEIVED_REPLY = 'Image received and securely checked for this RxDesk test. AI reading is not enabled yet. Please use synthetic test images only; do not send real prescriptions or patient information.';
-const IMAGE_REJECTED_REPLY = 'We could not safely verify that image. Please try a JPG, PNG or WebP image under 5 MB. Do not send real prescriptions or patient information in this test.';
+const IMAGE_READING_FAILED_REPLY = 'RxDesk could not complete the AI reading. No quote or order was created. Please have a pharmacist review the image. Use synthetic test images only.';
+const IMAGE_NOT_CONFIGURED_REPLY = 'The image was received, but AI reading is not configured on this test service yet. No quote or order was created. Use synthetic test images only.';
 
 // Separate from the local prescription demo. Only approved test recipients are accepted.
 const safeEqual = (a, b) => {
@@ -117,7 +118,8 @@ function hasValidImageSignature(bytes, mimeType) {
   return false;
 }
 
-// Downloads Meta-hosted media into memory, validates it, then discards the bytes.
+// Retrieves Meta-hosted media into memory and returns a data URL for Vision.
+// No local file or database write is performed.
 export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes = MAX_IMAGE_BYTES }) {
   if (!token || !/^v\d+\.\d+$/.test(version)) throw Error('Set WhatsApp access token and Graph API version');
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 12 || maxBytes > MAX_IMAGE_BYTES) throw Error('Invalid image size limit');
@@ -169,8 +171,29 @@ export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes
     }
     if (!hasValidImageSignature(bytes, mimeType)) throw Error('Image file signature is invalid');
 
-    return { mimeType, size: bytes.length };
+    return 'data:' + mimeType + ';base64,' + bytes.toString('base64');
   };
+}
+
+export function formatVisionReply(rawLines) {
+  const lines = validateLines(rawLines);
+  const shown = lines.slice(0, 12).map((line, index) => {
+    const name = (line.name || 'Name unclear').slice(0, 60);
+    const strength = (line.strength || 'strength unclear').slice(0, 40);
+    const form = (line.form || 'form unclear').slice(0, 40);
+    const quantity = line.quantity === null
+      ? 'quantity unclear'
+      : 'Qty ' + line.quantity + ' ' + (line.unit || 'unit unclear').slice(0, 20);
+    const needsReview = line.unclear || !line.name || !line.strength || !line.form ||
+      line.quantity === null || !line.unit;
+    return (index + 1) + '. ' + name + ' — ' + strength + ' — ' + form + ' — ' + quantity +
+      (needsReview ? ' (VERIFY)' : '');
+  });
+  const remaining = lines.length > shown.length
+    ? '\nShowing ' + shown.length + ' of ' + lines.length + ' lines. Pharmacist must review the complete prescription.'
+    : '';
+  return 'RxDesk AI draft reading — TEST ONLY\n\n' + shown.join('\n') + remaining +
+    '\n\nA pharmacist must verify every line. This is not a quote or an order.';
 }
 
 export function graphSender({ token, version, fetcher = fetch }) {
@@ -192,9 +215,11 @@ export function graphSender({ token, version, fetcher = fetch }) {
   };
 }
 
-export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, downloadImage, now = Date.now }) {
+export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, downloadImage, readImage = null, now = Date.now }) {
   if (!verifyToken || !appSecret || !tenants?.size || typeof send !== 'function' ||
-    typeof downloadImage !== 'function') throw Error('WhatsApp test config is incomplete');
+    typeof downloadImage !== 'function' || (readImage !== null && typeof readImage !== 'function')) {
+    throw Error('WhatsApp test config is incomplete');
+  }
 
   const sent = new Map();
   const inflight = new Map();
@@ -213,11 +238,15 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
 
     const task = Promise.resolve().then(async () => {
       if (message.kind === 'image') {
-        let reply = IMAGE_RECEIVED_REPLY;
-        try {
-          await downloadImage(message.image);
-        } catch {
-          reply = IMAGE_REJECTED_REPLY;
+        let reply = IMAGE_NOT_CONFIGURED_REPLY;
+        if (readImage) {
+          try {
+            const imageDataUrl = await downloadImage(message.image);
+            const medicines = await readImage(imageDataUrl);
+            reply = formatVisionReply(medicines);
+          } catch {
+            reply = IMAGE_READING_FAILED_REPLY;
+          }
         }
         await send({ phone: message.phone, to: message.to, text: reply });
       } else {
