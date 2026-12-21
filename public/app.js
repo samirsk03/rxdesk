@@ -455,10 +455,10 @@ async function register(event) {
 async function logout() {
   try {
     await api('/api/auth/logout', 'POST', {});
+    showLogin();
   } catch (error) {
     notify(error.message, true);
   }
-  showLogin();
 }
 
 document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => setPage(button.dataset.page)));
