@@ -7,6 +7,39 @@ const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const IMAGE_READING_FAILED_REPLY = 'RxDesk could not complete the AI reading. No quote or order was created. Please have a pharmacist review the image. Use synthetic test images only.';
 const IMAGE_NOT_CONFIGURED_REPLY = 'The image was received, but AI reading is not configured on this test service yet. No quote or order was created. Use synthetic test images only.';
 
+function codedError(message, code) {
+  const error = Error(message);
+  error.code = code;
+  return error;
+}
+
+async function providerError(response, message, code) {
+  const error = codedError(message, code);
+  error.status = response.status;
+  try {
+    const payload = await response.json();
+    const providerCode = payload?.error?.code;
+    const providerSubcode = payload?.error?.error_subcode;
+    if (Number.isSafeInteger(providerCode)) error.providerCode = providerCode;
+    if (Number.isSafeInteger(providerSubcode)) error.providerSubcode = providerSubcode;
+  } catch {
+    // Provider bodies are deliberately not retained or logged.
+  }
+  return error;
+}
+
+function safeErrorDetails(error) {
+  return {
+    errorName: typeof error?.name === 'string' ? error.name.slice(0, 40) : 'Error',
+    ...(typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code)
+      ? { errorCode: error.code }
+      : {}),
+    ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+    ...(Number.isSafeInteger(error?.providerCode) ? { providerCode: error.providerCode } : {}),
+    ...(Number.isSafeInteger(error?.providerSubcode) ? { providerSubcode: error.providerSubcode } : {})
+  };
+}
+
 // Separate from the local prescription demo. Only approved test recipients are accepted.
 const safeEqual = (a, b) => {
   const x = Buffer.from(a ?? '');
@@ -84,9 +117,9 @@ async function readLimitedBody(response, maxBytes) {
   const declaredLength = response.headers.get('content-length');
   if (declaredLength !== null) {
     const length = Number(declaredLength);
-    if (!Number.isSafeInteger(length) || length < 0 || length > maxBytes) throw Error('Image is too large');
+    if (!Number.isSafeInteger(length) || length < 0 || length > maxBytes) throw codedError('Image is too large', 'IMAGE_TOO_LARGE');
   }
-  if (!response.body) throw Error('Image response is empty');
+  if (!response.body) throw codedError('Image response is empty', 'IMAGE_RESPONSE_EMPTY');
 
   const reader = response.body.getReader();
   const chunks = [];
@@ -98,7 +131,7 @@ async function readLimitedBody(response, maxBytes) {
       size += part.value.byteLength;
       if (size > maxBytes) {
         await reader.cancel();
-        throw Error('Image is too large');
+        throw codedError('Image is too large', 'IMAGE_TOO_LARGE');
       }
       chunks.push(Buffer.from(part.value));
     }
@@ -125,32 +158,32 @@ export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 12 || maxBytes > MAX_IMAGE_BYTES) throw Error('Invalid image size limit');
 
   return async ({ mediaId, mimeType, sha256 }) => {
-    if (typeof mediaId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(mediaId)) throw Error('Invalid media ID');
-    if (!IMAGE_TYPES.has(mimeType)) throw Error('Unsupported image type');
-    if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(sha256)) throw Error('Invalid image checksum');
+    if (typeof mediaId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(mediaId)) throw codedError('Invalid media ID', 'MEDIA_ID_INVALID');
+    if (!IMAGE_TYPES.has(mimeType)) throw codedError('Unsupported image type', 'MEDIA_TYPE_UNSUPPORTED');
+    if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(sha256)) throw codedError('Invalid image checksum', 'MEDIA_CHECKSUM_INVALID');
 
     const headers = { Authorization: 'Bearer ' + token };
     const metadataResponse = await fetcher(
       'https://graph.facebook.com/' + version + '/' + encodeURIComponent(mediaId),
       { headers, signal: AbortSignal.timeout(10000) }
     );
-    if (!metadataResponse.ok) throw Error('Meta media lookup failed');
+    if (!metadataResponse.ok) throw await providerError(metadataResponse, 'Meta media lookup failed', 'META_MEDIA_LOOKUP_FAILED');
     const metadata = await metadataResponse.json();
 
     if (metadata.mime_type !== mimeType || typeof metadata.url !== 'string' ||
       typeof metadata.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(metadata.sha256)) {
-      throw Error('Meta media metadata is invalid');
+      throw codedError('Meta media metadata is invalid', 'META_MEDIA_METADATA_INVALID');
     }
-    if (metadata.sha256.toLowerCase() !== sha256.toLowerCase()) throw Error('Image checksum mismatch');
+    if (metadata.sha256.toLowerCase() !== sha256.toLowerCase()) throw codedError('Image checksum mismatch', 'MEDIA_CHECKSUM_MISMATCH');
 
     const expectedSize = Number(metadata.file_size);
     if (!Number.isSafeInteger(expectedSize) || expectedSize < 12 || expectedSize > maxBytes) {
-      throw Error('Image is too large or has an invalid size');
+      throw codedError('Image is too large or has an invalid size', 'MEDIA_SIZE_INVALID');
     }
 
     const mediaUrl = new URL(metadata.url);
     if (mediaUrl.protocol !== 'https:' || mediaUrl.hostname !== 'lookaside.fbsbx.com') {
-      throw Error('Untrusted Meta media URL');
+      throw codedError('Untrusted Meta media URL', 'MEDIA_URL_UNTRUSTED');
     }
 
     const mediaResponse = await fetcher(mediaUrl, {
@@ -158,18 +191,18 @@ export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes
       redirect: 'error',
       signal: AbortSignal.timeout(15000)
     });
-    if (!mediaResponse.ok) throw Error('Meta image download failed');
+    if (!mediaResponse.ok) throw await providerError(mediaResponse, 'Meta image download failed', 'META_IMAGE_DOWNLOAD_FAILED');
 
     const contentType = mediaResponse.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-    if (contentType !== mimeType) throw Error('Image content type mismatch');
+    if (contentType !== mimeType) throw codedError('Image content type mismatch', 'MEDIA_CONTENT_TYPE_MISMATCH');
 
     const bytes = await readLimitedBody(mediaResponse, maxBytes);
-    if (bytes.length !== expectedSize || bytes.length > maxBytes) throw Error('Image size mismatch');
+    if (bytes.length !== expectedSize || bytes.length > maxBytes) throw codedError('Image size mismatch', 'MEDIA_SIZE_MISMATCH');
     const actualHash = createHash('sha256').update(bytes).digest('hex');
     if (actualHash !== metadata.sha256.toLowerCase() || actualHash !== sha256.toLowerCase()) {
-      throw Error('Image checksum mismatch');
+      throw codedError('Image checksum mismatch', 'MEDIA_CHECKSUM_MISMATCH');
     }
-    if (!hasValidImageSignature(bytes, mimeType)) throw Error('Image file signature is invalid');
+    if (!hasValidImageSignature(bytes, mimeType)) throw codedError('Image file signature is invalid', 'MEDIA_SIGNATURE_INVALID');
 
     return 'data:' + mimeType + ';base64,' + bytes.toString('base64');
   };
@@ -211,7 +244,7 @@ export function graphSender({ token, version, fetcher = fetch }) {
       }),
       signal: AbortSignal.timeout(8000)
     });
-    if (!response.ok) throw Error('Meta message send failed');
+    if (!response.ok) throw await providerError(response, 'Meta message send failed', 'META_MESSAGE_SEND_FAILED');
   };
 }
 
@@ -231,6 +264,18 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
     });
     res.end(value);
   };
+
+  async function sendReply(message) {
+    try {
+      await send(message);
+    } catch (error) {
+      console.error('RxDesk WhatsApp reply send failed', {
+        stage: 'whatsapp_reply_send',
+        ...safeErrorDetails(error)
+      });
+      throw error;
+    }
+  }
 
   async function deliver(message) {
     if (sent.has(message.key)) return;
@@ -252,15 +297,14 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
             // provider response bodies, image data, tokens or patient content.
             console.error('RxDesk image processing failed', {
               stage,
-              errorName: typeof error?.name === 'string' ? error.name.slice(0, 40) : 'Error',
-              ...(Number.isInteger(error?.status) ? { status: error.status } : {})
+              ...safeErrorDetails(error)
             });
             reply = IMAGE_READING_FAILED_REPLY;
           }
         }
-        await send({ phone: message.phone, to: message.to, text: reply });
+        await sendReply({ phone: message.phone, to: message.to, text: reply });
       } else {
-        await send(message);
+        await sendReply(message);
       }
     }).then(() => {
       sent.set(message.key, now());
