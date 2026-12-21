@@ -1,24 +1,457 @@
-const $=id=>document.getElementById(id);let lines=[],stock=[],busy=false,loadedFor=null,epoch=0;
-const blank=()=>({name:'',strength:'',form:'',quantity:null,unit:'',unclear:false});
-const money=n=>n===null?'—':new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(n/100);
-function message(s='',err=false){$('message').textContent=s;$('message').className=s?'notice'+(err?' error':''):'';}
-function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
-async function api(path,method='GET',data,token){const r=await fetch(path,{method,headers:{...(data?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})},...(data?{body:JSON.stringify(data)}:{})});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d;}
-const endpoint=a=>'/api/pharmacies/'+$('pharmacy').value+'/'+a;
-function field(row,item,key,title,type='text'){const l=element('label',title),i=element('input');i.type=type;i.value=item[key]??'';if(type==='number'){i.min='0';i.step='1';}i.addEventListener('input',()=>{item[key]=type==='number'?(i.value===''?null:Number(i.value)):i.value;if(row.className==='line')$('result').hidden=true;});l.append(i);row.append(l);}
-function renderLines(){$('lines').replaceChildren();lines.forEach((line,index)=>{const r=element('div',undefined,'line');field(r,line,'name','Medicine name');field(r,line,'strength','Strength');field(r,line,'form','Dosage form');field(r,line,'quantity','Total quantity','number');field(r,line,'unit','Unit (e.g. tablet)');const label=element('label',undefined,'check'),c=element('input');c.type='checkbox';c.checked=line.unclear;c.onchange=()=>{line.unclear=c.checked;$('result').hidden=true;};label.append(c,document.createTextNode('Unclear reading'));r.append(label);const del=element('button','Remove');del.onclick=()=>{lines.splice(index,1);renderLines();$('result').hidden=true;};r.append(del);$('lines').append(r);});}
-function renderStock(){$('stock').replaceChildren();stock.forEach((item,index)=>{const r=element('div',undefined,'stockrow');for(const [k,label] of [['sku','SKU'],['name','Medicine'],['strength','Strength'],['form','Dosage form'],['unit','Selling unit']])field(r,item,k,label);field(r,item,'stock','Stock units','number');field(r,item,'pricePaise','Price per unit (paise)','number');const del=element('button','Remove');del.onclick=()=>{stock.splice(index,1);renderStock();};r.append(del);$('stock').append(r);});}
-function showQuote(q){$('results').replaceChildren();for(const item of q.lines){const r=element('div',undefined,'quote-row'),left=element('div');left.append(element('strong',[item.name||'Unclear medicine',item.strength,item.form].filter(Boolean).join(' · ')),element('p',item.reason));if(item.unitPricePaise!==null)left.append(element('p',money(item.unitPricePaise)+' / '+item.inventoryUnit));r.append(left,element('span',item.status.replaceAll('_',' '),'status '+item.status),element('strong',money(item.lineTotalPaise),'money'));$('results').append(r);}$('total').textContent=money(q.subtotalPaise);$('partial').textContent=q.partial?'Some items are not included in this subtotal.':'All entered lines matched available inventory.';$('result').hidden=false;}
-function tab(admin){$('customer').hidden=admin;$('admin').hidden=!admin;$('customerTab').classList.toggle('active',!admin);$('adminTab').classList.toggle('active',admin);message();}
-$('customerTab').onclick=()=>tab(false);$('adminTab').onclick=()=>tab(true);
-function resetStock(){stock=[];loadedFor=null;$('stock').replaceChildren();$('token').value='';$('save').disabled=true;$('addStock').disabled=true;}
-$('pharmacy').onchange=()=>{epoch++;lines=[blank()];renderLines();$('result').hidden=true;$('photo').value='';$('consent').checked=false;resetStock();message();};
-$('add').onclick=()=>{lines.push(blank());renderLines();$('result').hidden=true;};
-async function run(fn){if(busy)return;busy=true;message('Working…');const e=epoch;try{await fn(()=>e===epoch);if(e===epoch)message();}catch(err){if(e===epoch)message(err.message,true);}finally{busy=false;}}
-$('sample').onclick=()=>run(async valid=>{const d=await api(endpoint('sample'));if(!valid())return;lines=d.lines;renderLines();$('result').hidden=true;});
-$('quote').onclick=()=>run(async valid=>{const d=await api(endpoint('quote'),'POST',{lines});if(valid())showQuote(d);});
-$('read').onclick=()=>run(async valid=>{const f=$('photo').files[0];if(!f||!$('consent').checked)throw Error('Select a synthetic test photo and confirm consent.');if(f.size>5*1024*1024)throw Error('Image exceeds 5 MB.');const path=endpoint('extract');const image=await new Promise((resolve,reject)=>{const fr=new FileReader();fr.onload=()=>resolve(fr.result);fr.onerror=reject;fr.readAsDataURL(f);});if(!valid())return;const d=await api(path,'POST',{image,syntheticConsent:true});if(!valid())return;lines=d.lines;renderLines();$('result').hidden=true;});
-$('load').onclick=()=>run(async valid=>{const d=await api(endpoint('inventory'),'GET',undefined,$('token').value);if(!valid())return;stock=d.items;loadedFor=$('pharmacy').value;renderStock();$('save').disabled=false;$('addStock').disabled=false;});
-$('addStock').onclick=()=>{stock.push({sku:'',name:'',strength:'',form:'',unit:'',stock:0,pricePaise:0});renderStock();};
-$('save').onclick=()=>run(async valid=>{if(loadedFor!==$('pharmacy').value)throw Error('Load inventory first.');const d=await api(endpoint('inventory'),'PUT',{items:stock},$('token').value);if(!valid())return;stock=d.items;renderStock();$('result').hidden=true;});
-try{const c=await api('/api/config');for(const t of c.tenants){const o=element('option',t.name);o.value=t.slug;$('pharmacy').append(o);}$('visionStatus').textContent=c.visionEnabled?'Vision configured. Only use test images.':'Vision not configured — sample mode works without an API key.';$('read').disabled=!c.visionEnabled;lines=[blank()];renderLines();}catch(e){message(e.message,true);}
+const $ = id => document.getElementById(id);
+const money = paise => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format((Number(paise)||0)/100);
+let pharmacies = [];
+let inventory = [];
+let adminToken = '';
+let activePage = 'overview';
+let editingSku = null;
+let dirty = false;
+let pendingImport = [];
+
+function notify(message = '', error = false) {
+  const box = $('notice');
+  box.textContent = message;
+  box.className = error ? 'notice error' : 'notice';
+  box.hidden = !message;
+}
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (className) node.className = className;
+  return node;
+}
+async function api(path, method = 'GET', data, token = adminToken) {
+  const response = await fetch(path, {
+    method,
+    headers: {
+      ...(data ? {'Content-Type':'application/json'} : {}),
+      ...(token ? {Authorization:'Bearer '+token} : {})
+    },
+    ...(data ? {body:JSON.stringify(data)} : {})
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Request failed');
+  return result;
+}
+const inventoryEndpoint = () => '/api/pharmacies/' + encodeURIComponent($('pharmacy').value) + '/inventory';
+function setDirty(value = true) {
+  dirty = value;
+  $('saveInventory').disabled = !dirty;
+  $('connectionState').innerHTML = '';
+  const dot = element('span', undefined, 'status-dot');
+  $('connectionState').append(dot, document.createTextNode(dirty ? 'Unsaved changes' : 'Inventory loaded'));
+  if (dirty) dot.style.background = '#d39a40';
+}
+function showWorkspace() {
+  $('loginView').hidden = true;
+  $('workspace').hidden = false;
+  $('logout').hidden = false;
+  setPage('overview');
+  renderAll();
+}
+function showLogin() {
+  $('loginView').hidden = false;
+  $('workspace').hidden = true;
+  $('logout').hidden = true;
+  $('adminToken').value = '';
+  adminToken = '';
+  inventory = [];
+  dirty = false;
+  $('saveInventory').disabled = true;
+  closeEditor();
+  closeImport();
+  notify('');
+}
+function setPage(page) {
+  activePage = page;
+  $('overviewPage').hidden = page !== 'overview';
+  $('inventoryPage').hidden = page !== 'inventory';
+  document.querySelectorAll('[data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === page));
+  $('pageTitle').textContent = page === 'overview' ? 'Overview' : 'Inventory';
+  $('pageEyebrow').textContent = page === 'overview' ? 'YOUR PHARMACY' : 'CATALOGUE MANAGEMENT';
+  $('pageDescription').textContent = page === 'overview'
+    ? 'A quick view of your pharmacy inventory.'
+    : 'Manage medicine details, stock quantities and selling prices.';
+  notify('');
+}
+function statusFor(item) {
+  if (item.stock === 0) return 'out';
+  if (item.stock <= 5) return 'low';
+  return 'available';
+}
+function renderOverview() {
+  const totalUnits = inventory.reduce((sum, item) => sum + item.stock, 0);
+  const low = inventory.filter(item => item.stock > 0 && item.stock <= 5);
+  const out = inventory.filter(item => item.stock === 0);
+  const value = inventory.reduce((sum, item) => sum + item.stock * item.pricePaise, 0);
+  $('statSkus').textContent = inventory.length.toLocaleString('en-IN');
+  $('statUnits').textContent = totalUnits.toLocaleString('en-IN');
+  $('statLow').textContent = low.length.toLocaleString('en-IN');
+  $('statOut').textContent = out.length.toLocaleString('en-IN');
+  $('stockValue').textContent = money(value);
+  $('snapshotCount').textContent = inventory.length.toLocaleString('en-IN');
+  $('snapshotAvailable').textContent = inventory.filter(item => item.stock > 0).length.toLocaleString('en-IN');
+  const list = $('lowStockList');
+  list.replaceChildren();
+  const attention = [...out, ...low].slice(0, 6);
+  if (!attention.length) {
+    list.append(element('div', 'No low or out-of-stock medicines. Your catalogue looks healthy.', 'empty-inline'));
+    return;
+  }
+  attention.forEach(item => {
+    const row = element('div', undefined, 'low-stock-row');
+    const details = element('div');
+    details.append(element('div', item.name, 'medicine-primary'));
+    details.append(element('div', [item.strength, item.form].filter(Boolean).join(' · ') + ' · ' + item.sku, 'medicine-secondary'));
+    const stock = element('span', item.stock === 0 ? 'Out of stock' : item.stock + ' left', 'stock-count' + (item.stock === 0 ? ' zero' : ''));
+    row.append(details, stock, element('span', money(item.pricePaise), 'price-text'));
+    list.append(row);
+  });
+}
+function renderInventory() {
+  const search = $('searchInventory').value.trim().toLowerCase();
+  const filter = $('stockFilter').value;
+  const rows = $('inventoryRows');
+  rows.replaceChildren();
+  const visible = inventory.filter(item => {
+    const matchesSearch = [item.sku,item.name,item.strength,item.form,item.unit].some(value => String(value).toLowerCase().includes(search));
+    const status = statusFor(item);
+    return matchesSearch && (filter === 'all' || filter === status || (filter === 'available' && status === 'available'));
+  });
+  visible.forEach(item => {
+    const row = document.createElement('tr');
+    const medicine = element('td');
+    medicine.append(element('span', item.name, 'table-medicine'));
+    medicine.append(element('span', item.strength + ' · ' + item.form, 'table-sub'));
+    row.append(medicine);
+    row.append(element('td', item.sku, 'sku-cell'));
+    row.append(element('td', item.strength));
+    row.append(element('td', item.form));
+    row.append(element('td', item.unit));
+    row.append(element('td', item.stock.toLocaleString('en-IN')));
+    row.append(element('td', money(item.pricePaise), 'price-cell'));
+    const status = statusFor(item);
+    row.append(element('td', status === 'out' ? 'Out of stock' : status === 'low' ? 'Low stock' : 'In stock', 'stock-badge ' + status));
+    const actions = element('td');
+    const actionWrap = element('div', undefined, 'row-actions');
+    const edit = element('button', 'Edit', 'mini-button');
+    edit.type = 'button';
+    edit.addEventListener('click', () => openEditor(item.sku));
+    const remove = element('button', 'Remove', 'mini-button delete');
+    remove.type = 'button';
+    remove.addEventListener('click', () => removeMedicine(item.sku));
+    actionWrap.append(edit, remove);
+    actions.append(actionWrap);
+    row.append(actions);
+    rows.append(row);
+  });
+  $('inventoryCount').textContent = inventory.length;
+  $('tableResultCount').textContent = 'Showing ' + visible.length + ' of ' + inventory.length + ' medicines';
+  $('emptyInventory').hidden = visible.length !== 0;
+}
+function renderAll() {
+  renderOverview();
+  renderInventory();
+  setDirty(dirty);
+}
+function openEditor(sku = null) {
+  editingSku = sku;
+  const item = sku ? inventory.find(row => row.sku === sku) : null;
+  $('editorTitle').textContent = item ? 'Edit medicine' : 'Add medicine';
+  $('fieldSku').value = item?.sku || '';
+  $('fieldName').value = item?.name || '';
+  $('fieldStrength').value = item?.strength || '';
+  $('fieldForm').value = item?.form || '';
+  $('fieldUnit').value = item?.unit || '';
+  $('fieldStock').value = item?.stock ?? '';
+  $('fieldPrice').value = item ? (item.pricePaise / 100).toFixed(2) : '';
+  $('medicineEditor').hidden = false;
+  $('medicineEditor').scrollIntoView({behavior:'smooth',block:'start'});
+  $('fieldSku').focus();
+}
+function closeEditor() {
+  $('medicineEditor').hidden = true;
+  $('medicineForm').reset();
+  editingSku = null;
+}
+function removeMedicine(sku) {
+  const item = inventory.find(row => row.sku === sku);
+  if (!item || !window.confirm('Remove ' + item.name + ' (' + sku + ') from this draft inventory?')) return;
+  inventory = inventory.filter(row => row.sku !== sku);
+  setDirty(true);
+  renderAll();
+  notify('Medicine removed from the draft. Select Save changes to update the pharmacy inventory.');
+}
+function saveMedicine(event) {
+  event.preventDefault();
+  const sku = $('fieldSku').value.trim();
+  const name = $('fieldName').value.trim();
+  const strength = $('fieldStrength').value.trim();
+  const form = $('fieldForm').value.trim();
+  const unit = $('fieldUnit').value.trim();
+  const stockText = $('fieldStock').value.trim();
+  const priceText = $('fieldPrice').value.trim();
+  const stock = Number(stockText);
+  const price = Number(priceText);
+  if (!sku || !name || !strength || !form || !unit) return notify('Complete all medicine fields.', true);
+  if (!/^\d+$/.test(stockText) || !Number.isSafeInteger(stock) || stock < 0) return notify('Stock must be a whole number of zero or more.', true);
+  if (!Number.isFinite(price) || price < 0 || !/^\d+(\.\d{1,2})?$/.test(priceText)) return notify('Enter a valid price with up to two decimal places.', true);
+  if (price * 100 > 100000000) return notify('Price is above the allowed demo limit.', true);
+  const duplicate = inventory.find(row => row.sku.toLowerCase() === sku.toLowerCase() && row.sku !== editingSku);
+  if (duplicate) return notify('That SKU already exists. Use a unique SKU for each medicine.', true);
+  const item = {sku,name,strength,form,unit,stock,pricePaise:Math.round(price * 100)};
+  if (editingSku) {
+    const index = inventory.findIndex(row => row.sku === editingSku);
+    if (index >= 0) inventory[index] = item;
+  } else inventory.push(item);
+  closeEditor();
+  setDirty(true);
+  renderAll();
+  notify('Medicine added to your draft. Select Save changes to update the pharmacy inventory.');
+}
+async function saveInventory() {
+  if (!dirty) return;
+  $('saveInventory').disabled = true;
+  notify('Saving inventory…');
+  try {
+    const result = await api(inventoryEndpoint(), 'PUT', {items:inventory});
+    inventory = result.items;
+    setDirty(false);
+    renderAll();
+    notify('Inventory saved successfully for ' + $('pharmacy').selectedOptions[0].text + '.');
+  } catch (error) {
+    setDirty(true);
+    notify(error.message, true);
+  }
+}
+async function refreshInventory(showMessage = true) {
+  if (dirty && !window.confirm('You have unsaved changes. Refreshing will discard them. Continue?')) return;
+  try {
+    const result = await api(inventoryEndpoint());
+    inventory = result.items;
+    setDirty(false);
+    renderAll();
+    if (showMessage) notify('Inventory refreshed.');
+  } catch (error) {
+    notify(error.message, true);
+  }
+}
+function csvCell(value) {
+  let text = String(value ?? '');
+  if (/^[=+@-]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g,'""') + '"';
+}
+function downloadFile(filename, content, type = 'text/csv;charset=utf-8') {
+  const blob = new Blob([content], {type});
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+function downloadTemplate() {
+  const header = ['SKU','Name','Strength','Form','Unit','Stock','Price (INR)'];
+  downloadFile('rxdesk-inventory-template.csv', header.map(csvCell).join(',') + '\r\n');
+}
+function exportInventory() {
+  const header = ['SKU','Name','Strength','Form','Unit','Stock','Price (INR)'];
+  const rows = inventory.map(item => [item.sku,item.name,item.strength,item.form,item.unit,item.stock,(item.pricePaise/100).toFixed(2)]);
+  downloadFile('rxdesk-inventory-export.csv',[header,...rows].map(row => row.map(csvCell).join(',')).join('\r\n'));
+}
+function parseCsv(source) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (char === '"') {
+      if (quoted && source[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (char === ',' && !quoted) {
+      row.push(cell); cell = '';
+    } else if ((char === '\n' || char === '\r') && !quoted) {
+      if (char === '\r' && source[i + 1] === '\n') i++;
+      row.push(cell);
+      if (row.some(value => value.trim() !== '')) rows.push(row);
+      row = []; cell = '';
+    } else cell += char;
+  }
+  if (quoted) throw new Error('The CSV contains an unfinished quoted field.');
+  row.push(cell);
+  if (row.some(value => value.trim() !== '')) rows.push(row);
+  return rows;
+}
+function normalizedHeader(value) {
+  return String(value).replace(/^\uFEFF/,'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+}
+function prepareImport(source) {
+  const rows = parseCsv(source);
+  if (rows.length < 2) throw new Error('The CSV must contain a header row and at least one medicine row.');
+  const headers = rows[0].map(normalizedHeader);
+  const column = aliases => headers.findIndex(header => aliases.includes(header));
+  const columns = {
+    sku:column(['sku','barcode','itemcode']),
+    name:column(['name','medicine','medicinename','brandname']),
+    strength:column(['strength']),
+    form:column(['form','dosageform']),
+    unit:column(['unit','sellingunit','stockunit']),
+    stock:column(['stock','stockquantity','quantity']),
+    price:column(['price','priceinr','priceperunit','sellingprice'])
+  };
+  const missing = Object.entries(columns).filter(([,index]) => index < 0).map(([key]) => key);
+  if (missing.length) throw new Error('Missing required CSV columns: ' + missing.join(', ') + '. Download the RxDesk template for the correct format.');
+  const seen = new Set();
+  const valid = [];
+  const errors = [];
+  rows.slice(1).forEach((cells,index) => {
+    const line = index + 2;
+    const read = key => String(cells[columns[key]] ?? '').trim();
+    const item = {sku:read('sku'),name:read('name'),strength:read('strength'),form:read('form'),unit:read('unit')};
+    const stockText = read('stock');
+    const priceText = read('price').replace(/^₹\s*/,'');
+    const stock = Number(stockText);
+    const price = Number(priceText);
+    const issues = [];
+    for (const key of ['sku','name','strength','form','unit']) if (!item[key]) issues.push(key + ' is required');
+    if (!/^\d+$/.test(stockText) || !Number.isSafeInteger(stock) || stock < 0) issues.push('stock must be a whole number of zero or more');
+    if (!/^\d+(\.\d{1,2})?$/.test(priceText) || !Number.isFinite(price) || price < 0 || price * 100 > 100000000) issues.push('price must be a valid INR amount with up to 2 decimals');
+    const key = item.sku.toLowerCase();
+    if (key && seen.has(key)) issues.push('duplicate SKU in CSV');
+    if (key) seen.add(key);
+    if (issues.length) errors.push('Row ' + line + ': ' + issues.join(', '));
+    else {
+      item.stock = stock;
+      item.pricePaise = Math.round(price * 100);
+      const existing = inventory.find(current => current.sku.toLowerCase() === key);
+      valid.push({...item,action:existing ? 'Update' : 'Add'});
+    }
+  });
+  return {valid,errors,total:rows.length-1};
+}
+function closeImport() {
+  pendingImport = [];
+  $('csvFile').value = '';
+  $('importPanel').hidden = true;
+  $('importRows').replaceChildren();
+  $('importErrors').replaceChildren();
+}
+function renderImportPreview(result) {
+  pendingImport = result.valid;
+  $('importPanel').hidden = false;
+  $('importSummary').textContent = result.valid.length + ' valid row(s) ready to import; ' + result.errors.length + ' row(s) will be skipped out of ' + result.total + '. Matching SKUs will update existing medicine records.';
+  const errors = $('importErrors');
+  errors.replaceChildren();
+  if (result.errors.length) {
+    errors.append(element('strong', 'Rows with issues'));
+    const list = element('ul');
+    result.errors.slice(0,8).forEach(error => list.append(element('li',error)));
+    if (result.errors.length > 8) list.append(element('li','And ' + (result.errors.length-8) + ' more issue(s).'));
+    errors.append(list);
+  }
+  const body = $('importRows');
+  body.replaceChildren();
+  result.valid.slice(0,12).forEach(item => {
+    const row = document.createElement('tr');
+    [item.sku,item.name,item.strength,item.stock.toLocaleString('en-IN'),money(item.pricePaise)].forEach(value => row.append(element('td',value)));
+    row.append(element('td',item.action,item.action === 'Update' ? 'preview-status update' : 'preview-status'));
+    body.append(row);
+  });
+  if (result.valid.length > 12) {
+    const row = document.createElement('tr');
+    row.append(element('td', '… ' + (result.valid.length-12) + ' more valid rows', undefined));
+    body.append(row);
+  }
+  $('applyImport').disabled = result.valid.length === 0;
+}
+function applyImport() {
+  if (!pendingImport.length) return;
+  const next = new Map(inventory.map(item => [item.sku.toLowerCase(),item]));
+  pendingImport.forEach(({action,...item}) => next.set(item.sku.toLowerCase(),item));
+  inventory = [...next.values()];
+  const imported = pendingImport.length;
+  closeImport();
+  setDirty(true);
+  renderAll();
+  notify(imported + ' medicine row(s) imported into the draft. Select Save changes to update the pharmacy inventory.');
+}
+async function login() {
+  const token = $('adminToken').value.trim();
+  if (!token) return notify('Enter the demo admin token printed in your server terminal.', true);
+  $('login').disabled = true;
+  $('login').textContent = 'Checking access…';
+  try {
+    const result = await api(inventoryEndpoint(),'GET',undefined,token);
+    adminToken = token;
+    inventory = result.items;
+    setDirty(false);
+    showWorkspace();
+    notify('Signed in to ' + $('pharmacy').selectedOptions[0].text + '.');
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    $('login').disabled = false;
+    $('login').textContent = 'Open pharmacy workspace';
+  }
+}
+
+document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => setPage(button.dataset.page)));
+$('login').addEventListener('click', login);
+$('adminToken').addEventListener('keydown', event => { if (event.key === 'Enter') login(); });
+$('logout').addEventListener('click', showLogin);
+$('pharmacy').addEventListener('change', () => {
+  if (dirty && !window.confirm('You have unsaved changes. Switching pharmacies will discard them. Continue?')) {
+    $('pharmacy').value = $('pharmacy').dataset.previous;
+    return;
+  }
+  $('pharmacy').dataset.previous = $('pharmacy').value;
+  showLogin();
+});
+$('refresh').addEventListener('click', () => refreshInventory(true));
+$('saveInventory').addEventListener('click', saveInventory);
+$('viewInventory').addEventListener('click', () => setPage('inventory'));
+$('overviewAdd').addEventListener('click', () => { setPage('inventory'); openEditor(); });
+$('addMedicine').addEventListener('click', () => openEditor());
+$('closeEditor').addEventListener('click', closeEditor);
+$('cancelEditor').addEventListener('click', closeEditor);
+$('medicineForm').addEventListener('submit', saveMedicine);
+$('searchInventory').addEventListener('input', renderInventory);
+$('stockFilter').addEventListener('change', renderInventory);
+$('downloadTemplate').addEventListener('click', downloadTemplate);
+$('exportCsv').addEventListener('click', exportInventory);
+$('csvFile').addEventListener('change', async event => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { notify('CSV file must be 5 MB or smaller.', true); event.target.value=''; return; }
+  try {
+    const result = prepareImport(await file.text());
+    renderImportPreview(result);
+    notify('CSV preview ready. Review the valid rows and any skipped rows before importing.');
+  } catch (error) {
+    closeImport();
+    notify(error.message, true);
+  }
+});
+$('applyImport').addEventListener('click', applyImport);
+$('cancelImport').addEventListener('click', closeImport);
+$('cancelImportBottom').addEventListener('click', closeImport);
+
+async function initialize() {
+  try {
+    const config = await api('/api/config', 'GET', undefined, '');
+    pharmacies = config.tenants || [];
+    $('pharmacy').replaceChildren();
+    pharmacies.forEach(pharmacy => {
+      const option = element('option',pharmacy.name);
+      option.value = pharmacy.slug;
+      $('pharmacy').append(option);
+    });
+    $('pharmacy').dataset.previous = $('pharmacy').value;
+    if (!pharmacies.length) throw new Error('No demo pharmacies are configured.');
+  } catch (error) {
+    notify(error.message, true);
+    $('login').disabled = true;
+  }
+}
+initialize();
