@@ -26,5 +26,11 @@ jobs:
           node-version: 22.16.0
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Check JavaScript syntax
+        run: |
+          node --check src/server.js
+          node --check src/auth.js
+          node --check src/database.js
+          node --check public/app.js
       - name: Run tests
         run: npm test
