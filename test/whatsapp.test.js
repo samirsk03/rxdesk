@@ -227,6 +227,48 @@ test('Graph media downloader verifies Meta metadata and returns an in-memory dat
   assert.equal(requests[1].url, mediaUrl);
 });
 
+test('Graph media downloader relies on authenticated Meta checksum when webhook checksum is missing or non-hex', async () => {
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const mediaUrl = 'https://lookaside.fbsbx.com/media/test-image';
+  const metadata = {
+    mime_type: 'image/png',
+    url: mediaUrl,
+    sha256,
+    file_size: String(bytes.length)
+  };
+
+  for (const webhookSha256 of [undefined, 'not-a-hex-checksum']) {
+    let requestCount = 0;
+    const download = graphMediaDownloader({
+      token: 'test-token',
+      version: 'v25.0',
+      fetcher: async url => {
+        requestCount += 1;
+        if (String(url).startsWith('https://graph.facebook.com/')) {
+          return new Response(JSON.stringify(metadata), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'content-type': 'image/png' }
+        });
+      }
+    });
+
+    const dataUrl = await download({
+      mediaId: 'media123',
+      mimeType: 'image/png',
+      sha256: webhookSha256
+    });
+
+    assert.equal(dataUrl, 'data:image/png;base64,' + bytes.toString('base64'));
+    assert.equal(requestCount, 2);
+  }
+});
+
 test('Graph media downloader rejects untrusted media hosts', async () => {
   const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
   const sha256 = createHash('sha256').update(bytes).digest('hex');

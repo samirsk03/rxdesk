@@ -151,6 +151,14 @@ function hasValidImageSignature(bytes, mimeType) {
   return false;
 }
 
+// A webhook checksum is an optional extra cross-check. Meta's authenticated
+// media metadata checksum is mandatory and is always checked against the bytes.
+function normalizeWebhookSha256(value) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value.trim())
+    ? value.trim().toLowerCase()
+    : null;
+}
+
 // Retrieves Meta-hosted media into memory and returns a data URL for Vision.
 // No local file or database write is performed.
 export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes = MAX_IMAGE_BYTES }) {
@@ -160,7 +168,7 @@ export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes
   return async ({ mediaId, mimeType, sha256 }) => {
     if (typeof mediaId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(mediaId)) throw codedError('Invalid media ID', 'MEDIA_ID_INVALID');
     if (!IMAGE_TYPES.has(mimeType)) throw codedError('Unsupported image type', 'MEDIA_TYPE_UNSUPPORTED');
-    if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(sha256)) throw codedError('Invalid image checksum', 'MEDIA_CHECKSUM_INVALID');
+    const webhookSha256 = normalizeWebhookSha256(sha256);
 
     const headers = { Authorization: 'Bearer ' + token };
     const metadataResponse = await fetcher(
@@ -174,7 +182,9 @@ export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes
       typeof metadata.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(metadata.sha256)) {
       throw codedError('Meta media metadata is invalid', 'META_MEDIA_METADATA_INVALID');
     }
-    if (metadata.sha256.toLowerCase() !== sha256.toLowerCase()) throw codedError('Image checksum mismatch', 'MEDIA_CHECKSUM_MISMATCH');
+    if (webhookSha256 && metadata.sha256.toLowerCase() !== webhookSha256) {
+      throw codedError('Image checksum mismatch', 'MEDIA_CHECKSUM_MISMATCH');
+    }
 
     const expectedSize = Number(metadata.file_size);
     if (!Number.isSafeInteger(expectedSize) || expectedSize < 12 || expectedSize > maxBytes) {
@@ -199,7 +209,8 @@ export function graphMediaDownloader({ token, version, fetcher = fetch, maxBytes
     const bytes = await readLimitedBody(mediaResponse, maxBytes);
     if (bytes.length !== expectedSize || bytes.length > maxBytes) throw codedError('Image size mismatch', 'MEDIA_SIZE_MISMATCH');
     const actualHash = createHash('sha256').update(bytes).digest('hex');
-    if (actualHash !== metadata.sha256.toLowerCase() || actualHash !== sha256.toLowerCase()) {
+    if (actualHash !== metadata.sha256.toLowerCase() ||
+      (webhookSha256 && actualHash !== webhookSha256)) {
       throw codedError('Image checksum mismatch', 'MEDIA_CHECKSUM_MISMATCH');
     }
     if (!hasValidImageSignature(bytes, mimeType)) throw codedError('Image file signature is invalid', 'MEDIA_SIGNATURE_INVALID');
