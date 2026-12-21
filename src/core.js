@@ -37,7 +37,7 @@ export function validateInventory(raw){
  const seen=new Set();return raw.map(i=>{
   if(!i||typeof i!=='object') throw Error('Invalid inventory item');
   const row={};for(const k of ['sku','name','strength','form','unit']){if(typeof i[k]!=='string'||!i[k].trim()||i[k].length>150) throw Error('Invalid '+k);row[k]=i[k].trim();}
-  if(seen.has(row.sku)) throw Error('Duplicate SKU');seen.add(row.sku);
+  const skuKey=row.sku.toLowerCase();if(seen.has(skuKey)) throw Error('Duplicate SKU');seen.add(skuKey);
   for(const k of ['stock','pricePaise']){if(!safeInt(i[k])||i[k]>100000000) throw Error('Invalid '+k);row[k]=i[k];}return row;
  });
 }
