@@ -256,11 +256,12 @@ test('Graph media lookup failure keeps safe HTTP and provider error codes', asyn
     }), { status: 401, headers: { 'content-type': 'application/json' } })
   });
 
-  const error = await assert.rejects(() => download({
+  const error = await download({
     mediaId: 'media123',
     mimeType: 'image/png',
     sha256: 'a'.repeat(64)
-  }));
+  }).catch(error => error);
+  assert.ok(error instanceof Error);
   assert.equal(error.code, 'META_MEDIA_LOOKUP_FAILED');
   assert.equal(error.status, 401);
   assert.equal(error.providerCode, 190);
@@ -293,11 +294,12 @@ test('Graph send failure keeps safe HTTP and provider error codes', async () => 
     }), { status: 400, headers: { 'content-type': 'application/json' } })
   });
 
-  const error = await assert.rejects(() => send({
+  const error = await send({
     phone: '101',
     to: '919999999999',
     text: 'Synthetic test reply'
-  }));
+  }).catch(error => error);
+  assert.ok(error instanceof Error);
   assert.equal(error.code, 'META_MESSAGE_SEND_FAILED');
   assert.equal(error.status, 400);
   assert.equal(error.providerCode, 131047);
