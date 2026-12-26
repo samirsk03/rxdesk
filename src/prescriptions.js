@@ -60,9 +60,9 @@ export function applyLineDecision(prescription, lineId, decision, input, userId)
       rejectedAt: now
     };
   }
-  const status = lines.every(line => line.status === 'verified')
-    ? 'verified'
-    : lines.some(line => line.status === 'rejected') ? 'rejected' : 'pending_review';
+  const allReviewed = lines.every(line => line.status === 'verified' || line.status === 'rejected');
+  const status = !allReviewed ? 'pending_review'
+    : lines.some(line => line.status === 'rejected') ? 'rejected' : 'verified';
   return {
     lines,
     status,
