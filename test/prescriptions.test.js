@@ -61,13 +61,19 @@ test('prescription becomes verified only after every line is individually verifi
   assert.ok(current.lines.every(line => line.status === 'verified'));
 });
 
-test('rejecting a line marks the prescription rejected', () => {
+test('a rejected line keeps review open until every line is decided', () => {
   const prescription = makeSyntheticPrescription(new ObjectId(), new ObjectId());
-  const update = applyLineDecision(
+  const first = applyLineDecision(
     prescription, prescription.lines[0].lineId, 'reject', {}, new ObjectId()
   );
-  assert.equal(update.lines[0].status, 'rejected');
-  assert.equal(update.status, 'rejected');
+  assert.equal(first.lines[0].status, 'rejected');
+  assert.equal(first.lines[1].status, 'pending');
+  assert.equal(first.status, 'pending_review');
+  const final = applyLineDecision(
+    {...prescription, ...first}, prescription.lines[1].lineId, 'verify',
+    {medicineName:'Cetirizine',strength:'10 mg',form:'tablet',quantity:'1'}, new ObjectId()
+  );
+  assert.equal(final.status, 'rejected');
 });
 
 test('unknown line IDs and unsupported decisions are rejected', () => {
