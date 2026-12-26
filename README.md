@@ -6,7 +6,7 @@ RxDesk is a multi-pharmacy SaaS prototype with two separate experiences:
 - **Customers** interact with their pharmacy through WhatsApp. There is no customer-facing RxDesk website, app or login portal in the product direction.
 - AI prescription extraction is a draft aid only. A pharmacist must verify every line before any stock check, customer selection, quote, order or payment.
 
-This repository is an early development build, not a production pharmacy system. It now uses MongoDB for pharmacy accounts, owner accounts, sessions and inventory. The WhatsApp test webhook remains a separate service and is not yet connected to registered pharmacy accounts or inventory.
+This repository is an early development build, not a production pharmacy system. It now uses MongoDB for pharmacy accounts, owner accounts, sessions and inventory. The WhatsApp test webhook remains a separate service and is not yet connected to registered pharmacy accounts or inventory. The admin now includes a synthetic-data pharmacist review queue; WhatsApp-to-queue delivery is a later integration.
 
 ## Local setup
 
@@ -78,10 +78,19 @@ The admin service creates these collections and indexes:
 | users | Owner login, password hash, role and pharmacy relationship |
 | inventory | Medicine records, each scoped to one pharmacy |
 | sessions | Hashed login tokens and expiry timestamps |
+| prescriptions | Tenant-scoped prescription drafts, line decisions and pharmacist review audit trail |
 
 The inventory collection has a unique compound index on pharmacyId + sku. The server derives the pharmacy ID from the authenticated session; the browser cannot choose another pharmacy by sending a different tenant ID. Inventory reads and writes are always scoped to that authenticated pharmacy.
 
 Registration and full-catalogue inventory saves use MongoDB transactions. Use Atlas or another MongoDB replica-set deployment; a standalone local MongoDB server does not support these multi-document transactions.
+
+## Pharmacist prescription review (synthetic test only)
+
+The admin workspace has a Prescriptions section for testing pharmacist review with generated synthetic records. Select **Create test prescription** to create a sample containing two unverified draft medicine lines. For each line, review and correct the medicine name, strength, dosage form and optional quantity, then choose **Verify this line** or **Reject line**.
+
+A prescription remains pending while any line is undecided. It becomes verified only when every line has been individually verified; it becomes rejected when all lines have been decided and at least one line was rejected. Each decision records the signed-in user and timestamp in an internal audit trail. Prescription reads and writes are scoped to the pharmacy ID from the authenticated session.
+
+This queue is not connected to WhatsApp yet. The demo creation endpoint accepts only the explicit synthetic_test source and does not accept prescription images, patient details or free-form customer records. No inventory matching, customer selection, quoting, order or payment action is available from this queue. Do not enter real patient information or prescriptions in this development build.
 
 ## Inventory
 
@@ -103,6 +112,9 @@ Use a consistent selling unit. If price is per strip, stock must also be counted
 - POST /api/auth/login — sign in
 - GET /api/auth/me — restore the current session
 - POST /api/auth/logout — revoke the current session
+- GET /api/prescriptions — list the signed-in pharmacy's review queue
+- POST /api/prescriptions/demo — create a synthetic test prescription (source must be synthetic_test)
+- PATCH /api/prescriptions/:id/lines/:lineId — verify or reject one medicine line
 - GET /api/inventory — read the signed-in pharmacy's inventory
 - PUT /api/inventory — replace the signed-in pharmacy's inventory snapshot
 - GET /health — service and database health check
