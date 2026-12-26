@@ -18,3 +18,6 @@
   .registration-wide{grid-column:auto}
   .current-pharmacy{max-width:120px;font-size:9px}
 }
+
+/* Prescription review queue */
+.prescription-line{border-top:1px solid #edf1ee;padding:15px 0}.prescription-line:first-of-type{border-top:0}.prescription-line .helper-text{margin:0 0 12px}.prescription-line .form-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.prescription-line .form-label input{display:block;width:100%;margin-top:5px;padding:9px;font:inherit;font-size:11px;color:#213c30;border:1px solid #d6e1d9;border-radius:7px;background:#fff}.prescription-line .form-label input:disabled{background:#f5f7f5;color:#718179}.prescription-line .panel-actions{margin-top:12px}@media(max-width:700px){.prescription-line .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
