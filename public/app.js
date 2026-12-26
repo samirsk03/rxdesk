@@ -1,8 +1,7 @@
 const $ = id => document.getElementById(id);
 const money = paise => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format((Number(paise)||0)/100);
-let pharmacies = [];
 let inventory = [];
-let adminToken = '';
+let account = null;
 let activePage = 'overview';
 let editingSku = null;
 let dirty = false;
@@ -20,20 +19,20 @@ function element(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-async function api(path, method = 'GET', data, token = adminToken) {
+async function api(path, method = 'GET', data) {
   const response = await fetch(path, {
     method,
+    credentials: 'same-origin',
     headers: {
-      ...(data ? {'Content-Type':'application/json'} : {}),
-      ...(token ? {Authorization:'Bearer '+token} : {})
+      ...(data !== undefined ? {'Content-Type':'application/json'} : {})
     },
-    ...(data ? {body:JSON.stringify(data)} : {})
+    ...(data !== undefined ? {body:JSON.stringify(data)} : {})
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || 'Request failed');
   return result;
 }
-const inventoryEndpoint = () => '/api/pharmacies/' + encodeURIComponent($('pharmacy').value) + '/inventory';
+const inventoryEndpoint = () => '/api/inventory';
 function setDirty(value = true) {
   dirty = value;
   $('saveInventory').disabled = !dirty;
@@ -46,6 +45,8 @@ function showWorkspace() {
   $('loginView').hidden = true;
   $('workspace').hidden = false;
   $('logout').hidden = false;
+  $('currentPharmacy').hidden = false;
+  $('currentPharmacy').textContent = account?.pharmacy?.name || '';
   setPage('overview');
   renderAll();
 }
@@ -53,13 +54,27 @@ function showLogin() {
   $('loginView').hidden = false;
   $('workspace').hidden = true;
   $('logout').hidden = true;
-  $('adminToken').value = '';
-  adminToken = '';
+  $('currentPharmacy').hidden = true;
+  account = null;
   inventory = [];
   dirty = false;
   $('saveInventory').disabled = true;
+  $('loginPassword').value = '';
+  $('registerPassword').value = '';
+  $('confirmPassword').value = '';
   closeEditor();
   closeImport();
+  showAuthMode('login');
+  notify('');
+}
+function showAuthMode(mode) {
+  const registering = mode === 'register';
+  $('loginForm').hidden = registering;
+  $('registerForm').hidden = !registering;
+  $('loginTab').classList.toggle('active', !registering);
+  $('registerTab').classList.toggle('active', registering);
+  $('loginTab').setAttribute('aria-selected', String(!registering));
+  $('registerTab').setAttribute('aria-selected', String(registering));
   notify('');
 }
 function setPage(page) {
@@ -218,7 +233,7 @@ async function saveInventory() {
     inventory = result.items;
     setDirty(false);
     renderAll();
-    notify('Inventory saved successfully for ' + $('pharmacy').selectedOptions[0].text + '.');
+    notify('Inventory saved successfully for ' + (account?.pharmacy?.name || 'your pharmacy') + '.');
   } catch (error) {
     setDirty(true);
     notify(error.message, true);
@@ -376,38 +391,82 @@ function applyImport() {
   renderAll();
   notify(imported + ' medicine row(s) imported into the draft. Select Save changes to update the pharmacy inventory.');
 }
-async function login() {
-  const token = $('adminToken').value.trim();
-  if (!token) return notify('Enter the demo admin token printed in your server terminal.', true);
-  $('login').disabled = true;
-  $('login').textContent = 'Checking access…';
+async function enterWorkspace(result) {
+  account = result;
+  const data = await api(inventoryEndpoint());
+  inventory = data.items;
+  setDirty(false);
+  showWorkspace();
+}
+
+async function login(event) {
+  event.preventDefault();
+  const button = $('loginForm').querySelector('button[type="submit"]');
+  button.disabled = true;
+  button.textContent = 'Signing in…';
   try {
-    const result = await api(inventoryEndpoint(),'GET',undefined,token);
-    adminToken = token;
-    inventory = result.items;
-    setDirty(false);
-    showWorkspace();
-    notify('Signed in to ' + $('pharmacy').selectedOptions[0].text + '.');
+    const result = await api('/api/auth/login', 'POST', {
+      email: $('loginEmail').value,
+      password: $('loginPassword').value
+    });
+    await enterWorkspace(result);
+    notify('Signed in to ' + account.pharmacy.name + '.');
   } catch (error) {
     notify(error.message, true);
   } finally {
-    $('login').disabled = false;
-    $('login').textContent = 'Open pharmacy workspace';
+    button.disabled = false;
+    button.textContent = 'Sign in to RxDesk';
+  }
+}
+
+async function register(event) {
+  event.preventDefault();
+  const password = $('registerPassword').value;
+  if (password !== $('confirmPassword').value) {
+    return notify('The passwords do not match.', true);
+  }
+
+  const button = $('registerForm').querySelector('button[type="submit"]');
+  button.disabled = true;
+  button.textContent = 'Creating account…';
+  try {
+    const result = await api('/api/auth/register', 'POST', {
+      pharmacyName: $('pharmacyName').value,
+      ownerName: $('ownerName').value,
+      email: $('registerEmail').value,
+      phone: $('registerPhone').value,
+      addressLine1: $('addressLine1').value,
+      city: $('city').value,
+      state: $('state').value,
+      postalCode: $('postalCode').value,
+      drugLicenseNumber: $('drugLicenseNumber').value,
+      password
+    });
+    await enterWorkspace(result);
+    notify('Pharmacy account created. Your drug licence is recorded as unverified.');
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Create pharmacy account';
+  }
+}
+
+async function logout() {
+  try {
+    await api('/api/auth/logout', 'POST', {});
+    showLogin();
+  } catch (error) {
+    notify(error.message, true);
   }
 }
 
 document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => setPage(button.dataset.page)));
-$('login').addEventListener('click', login);
-$('adminToken').addEventListener('keydown', event => { if (event.key === 'Enter') login(); });
-$('logout').addEventListener('click', showLogin);
-$('pharmacy').addEventListener('change', () => {
-  if (dirty && !window.confirm('You have unsaved changes. Switching pharmacies will discard them. Continue?')) {
-    $('pharmacy').value = $('pharmacy').dataset.previous;
-    return;
-  }
-  $('pharmacy').dataset.previous = $('pharmacy').value;
-  showLogin();
-});
+$('loginTab').addEventListener('click', () => showAuthMode('login'));
+$('registerTab').addEventListener('click', () => showAuthMode('register'));
+$('loginForm').addEventListener('submit', login);
+$('registerForm').addEventListener('submit', register);
+$('logout').addEventListener('click', logout);
 $('refresh').addEventListener('click', () => refreshInventory(true));
 $('saveInventory').addEventListener('click', saveInventory);
 $('viewInventory').addEventListener('click', () => setPage('inventory'));
@@ -439,19 +498,15 @@ $('cancelImportBottom').addEventListener('click', closeImport);
 
 async function initialize() {
   try {
-    const config = await api('/api/config', 'GET', undefined, '');
-    pharmacies = config.tenants || [];
-    $('pharmacy').replaceChildren();
-    pharmacies.forEach(pharmacy => {
-      const option = element('option',pharmacy.name);
-      option.value = pharmacy.slug;
-      $('pharmacy').append(option);
-    });
-    $('pharmacy').dataset.previous = $('pharmacy').value;
-    if (!pharmacies.length) throw new Error('No demo pharmacies are configured.');
+    await api('/api/config');
+    const result = await api('/api/auth/me');
+    if (result.authenticated) {
+      await enterWorkspace(result);
+    } else {
+      showLogin();
+    }
   } catch (error) {
     notify(error.message, true);
-    $('login').disabled = true;
   }
 }
 initialize();

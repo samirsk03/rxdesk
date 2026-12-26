@@ -1,20 +1,392 @@
-import http from 'node:http';import {randomBytes,timingSafeEqual} from 'node:crypto';import {readFile} from 'node:fs/promises';import {seed,sample,quote,validateInventory} from './core.js';import {extract} from './vision.js';
-const tenants=seed();const tokens=new Map([...tenants.keys()].map(k=>[k,randomBytes(24).toString('hex')]));const port=Number(process.env.PORT||3000);let visionCalls=0;let visionWindow=Date.now();
-const send=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
-const fail=(status,message)=>Object.assign(Error(message),{status});
-async function body(req){if(!req.headers['content-type']?.startsWith('application/json'))throw fail(415,'JSON required');let n=0,parts=[];for await(const p of req){n+=p.length;if(n>7_100_000)throw fail(413,'Request too large');parts.push(p);}try{return JSON.parse(Buffer.concat(parts).toString());}catch{throw fail(400,'Invalid JSON');}}
-function auth(req,slug){const expected=Buffer.from(tokens.get(slug));const actual=Buffer.from(req.headers.authorization?.replace(/^Bearer /,'')??'');if(actual.length!==expected.length||!timingSafeEqual(actual,expected))throw fail(401,'Invalid pharmacy admin token');}
-const staticFiles={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
-const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
- try{const url=new URL(req.url,'http://localhost');const p=url.pathname;
- if(req.method==='GET'&&staticFiles[p]){const [file,mime]=staticFiles[p];res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});return res.end(await readFile(new URL('../public/'+file,import.meta.url)));}
- if(req.method==='GET'&&p==='/api/config')return send(res,200,{tenants:[...tenants].map(([slug,t])=>({slug,name:t.name})),visionEnabled:!!(process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL),demo:true});
- const m=p.match(/^\/api\/pharmacies\/([a-z-]+)\/(sample|quote|extract|inventory)$/);if(!m||!tenants.has(m[1]))throw fail(404,'Not found');const [,slug,action]=m,t=tenants.get(slug);
- if(action==='sample'&&req.method==='GET')return send(res,200,{lines:sample});
- if(action==='quote'&&req.method==='POST'){const b=await body(req);return send(res,200,quote(t.inventory,b.lines));}
- if(action==='extract'&&req.method==='POST'){if(Date.now()-visionWindow>60000){visionCalls=0;visionWindow=Date.now();}if(visionCalls>=5)throw fail(429,'Local demo vision rate limit reached.');visionCalls++;const b=await body(req);if(b.syntheticConsent!==true)throw fail(400,'Use only synthetic or properly anonymised test images.');return send(res,200,{lines:await extract(b.image)});}
- if(action==='inventory'){auth(req,slug);if(req.method==='GET')return send(res,200,{items:t.inventory});if(req.method==='PUT'){const b=await body(req);t.inventory=validateInventory(b.items);return send(res,200,{items:t.inventory});}}
- throw fail(405,'Method not allowed');
- }catch(e){if(!res.headersSent)send(res,e.status||400,{error:e.message||'Request failed'});}
-});
-server.listen(port,'127.0.0.1',()=>{console.log('Local demo: http://127.0.0.1:'+port);console.log('Admin tokens (local demo only; reset on restart):');for(const [k,v] of tokens)console.log(k+': '+v);console.log('No real patient records. Inventory resets on restart. Do not expose publicly.');});
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { ObjectId } from 'mongodb';
+import {
+  clearSessionCookie,
+  createSessionToken,
+  hashPassword,
+  hashSessionToken,
+  makePharmacySlug,
+  parseCookies,
+  SESSION_MAX_AGE_SECONDS,
+  sessionCookie,
+  validateRegistration,
+  verifyPassword
+} from './auth.js';
+import { connectDatabase } from './database.js';
+import { validateInventory } from './core.js';
+
+const MAX_BODY_BYTES = 7_100_000;
+const staticFiles = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8']
+};
+
+const send = (res, status, value, extraHeaders = {}) => {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  });
+  res.end(JSON.stringify(value));
+};
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+async function readJson(req) {
+  if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+    throw fail(415, 'JSON is required.');
+  }
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw fail(413, 'Request is too large.');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw fail(400, 'The request contains invalid JSON.');
+  }
+}
+
+function originIsAllowed(req, publicAppUrl) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const expected = publicAppUrl
+      ? new URL(publicAppUrl).origin
+      : (req.headers['x-forwarded-proto']?.split(',')[0].trim() || 'http') +
+        '://' + req.headers.host;
+    return new URL(origin).origin === expected;
+  } catch {
+    return false;
+  }
+}
+
+function safeAccount(user, pharmacy) {
+  return {
+    user: {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role
+    },
+    pharmacy: {
+      id: pharmacy._id.toString(),
+      name: pharmacy.name,
+      slug: pharmacy.slug,
+      city: pharmacy.address.city,
+      state: pharmacy.address.state,
+      drugLicenseStatus: pharmacy.drugLicenseStatus
+    }
+  };
+}
+
+export function createAdminServer({
+  db,
+  client,
+  secureCookies = false,
+  publicAppUrl = process.env.PUBLIC_APP_URL || ''
+}) {
+  if (!db || !client) throw new Error('MongoDB database and client are required.');
+
+  const pharmacies = db.collection('pharmacies');
+  const users = db.collection('users');
+  const inventory = db.collection('inventory');
+  const sessions = db.collection('sessions');
+
+  async function findAccount(req) {
+    const token = parseCookies(req.headers.cookie).rxdesk_session;
+    if (!token || token.length > 256) return null;
+
+    const session = await sessions.findOne({
+      tokenHash: hashSessionToken(token),
+      expiresAt: { $gt: new Date() }
+    });
+    if (!session) return null;
+
+    const [user, pharmacy] = await Promise.all([
+      users.findOne({ _id: session.userId, status: 'active' }),
+      pharmacies.findOne({ _id: session.pharmacyId, status: 'active' })
+    ]);
+    if (!user || !pharmacy || !user.pharmacyId.equals(pharmacy._id)) return null;
+    return { user, pharmacy };
+  }
+
+  async function requireAccount(req) {
+    const account = await findAccount(req);
+    if (!account) throw fail(401, 'Your session has expired. Please sign in again.');
+    return account;
+  }
+
+  async function issueSession(res, user, pharmacy) {
+    const token = createSessionToken();
+    const now = new Date();
+    await sessions.insertOne({
+      tokenHash: hashSessionToken(token),
+      userId: user._id,
+      pharmacyId: pharmacy._id,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + SESSION_MAX_AGE_SECONDS * 1000)
+    });
+    res.setHeader('Set-Cookie', sessionCookie(token, secureCookies));
+  }
+
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    );
+
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const path = url.pathname;
+
+      if (req.method === 'GET' && staticFiles[path]) {
+        const [file, mime] = staticFiles[path];
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff'
+        });
+        return res.end(await readFile(new URL('../public/' + file, import.meta.url)));
+      }
+
+      if (req.method === 'GET' && path === '/health') {
+        await db.command({ ping: 1 });
+        return send(res, 200, { status: 'ok', database: 'connected' });
+      }
+
+      if (req.method === 'GET' && path === '/api/config') {
+        return send(res, 200, {
+          mode: 'mongodb',
+          registrationOpen: true,
+          visionEnabled: Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL)
+        });
+      }
+
+      if (path.startsWith('/api/') &&
+          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+          !originIsAllowed(req, publicAppUrl)) {
+        throw fail(403, 'This request origin is not allowed.');
+      }
+
+      if (req.method === 'GET' && path === '/api/auth/me') {
+        const account = await findAccount(req);
+        if (!account) return send(res, 200, { authenticated: false });
+        return send(res, 200, { authenticated: true, ...safeAccount(account.user, account.pharmacy) });
+      }
+
+      if (req.method === 'POST' && path === '/api/auth/register') {
+        const input = validateRegistration(await readJson(req));
+        const passwordHash = await hashPassword(input.owner.password);
+        const now = new Date();
+        const pharmacy = {
+          _id: new ObjectId(),
+          slug: makePharmacySlug(input.pharmacy.name),
+          name: input.pharmacy.name,
+          ownerName: input.owner.name,
+          email: input.owner.email,
+          phone: input.owner.phone,
+          address: input.pharmacy.address,
+          drugLicenseNumber: input.pharmacy.drugLicenseNumber,
+          drugLicenseStatus: 'unverified',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now
+        };
+        const user = {
+          _id: new ObjectId(),
+          pharmacyId: pharmacy._id,
+          name: input.owner.name,
+          email: input.owner.email,
+          phone: input.owner.phone,
+          passwordHash,
+          role: 'owner',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now
+        };
+
+        const transaction = client.startSession();
+        try {
+          await transaction.withTransaction(async () => {
+            await pharmacies.insertOne(pharmacy, { session: transaction });
+            await users.insertOne(user, { session: transaction });
+          });
+        } catch (error) {
+          if (error.code === 11000) {
+            throw fail(409, 'An account with this email already exists. Sign in or use another email.');
+          }
+          throw error;
+        } finally {
+          await transaction.endSession();
+        }
+
+        await issueSession(res, user, pharmacy);
+        return send(res, 201, {
+          authenticated: true,
+          ...safeAccount(user, pharmacy)
+        });
+      }
+
+      if (req.method === 'POST' && path === '/api/auth/login') {
+        const input = await readJson(req);
+        const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+        const password = typeof input?.password === 'string' ? input.password : '';
+        if (!email || !password || email.length > 254 || password.length > 128) {
+          throw fail(400, 'Enter your email and password.');
+        }
+
+        const user = await users.findOne({ email, status: 'active' });
+        const passwordMatches = user
+          ? await verifyPassword(password, user.passwordHash)
+          : false;
+        if (!user || !passwordMatches) {
+          throw fail(401, 'Invalid email or password.');
+        }
+        const pharmacy = await pharmacies.findOne({
+          _id: user.pharmacyId,
+          status: 'active'
+        });
+        if (!pharmacy) throw fail(403, 'This pharmacy account is not active.');
+
+        await issueSession(res, user, pharmacy);
+        return send(res, 200, {
+          authenticated: true,
+          ...safeAccount(user, pharmacy)
+        });
+      }
+
+      if (req.method === 'POST' && path === '/api/auth/logout') {
+        const token = parseCookies(req.headers.cookie).rxdesk_session;
+        if (token) await sessions.deleteOne({ tokenHash: hashSessionToken(token) });
+        return send(res, 200, { success: true }, {
+          'Set-Cookie': clearSessionCookie(secureCookies)
+        });
+      }
+
+      if (path === '/api/inventory') {
+        const account = await requireAccount(req);
+        if (req.method === 'GET') {
+          const items = await inventory.find(
+            { pharmacyId: account.pharmacy._id },
+            { projection: { _id: 0, pharmacyId: 0 } }
+          ).sort({ name: 1, sku: 1 }).toArray();
+          return send(res, 200, { items });
+        }
+
+        if (req.method === 'PUT') {
+          const input = await readJson(req);
+          let items;
+          try {
+            items = validateInventory(input.items);
+          } catch (error) {
+            throw fail(400, error.message);
+          }
+
+          const transaction = client.startSession();
+          try {
+            await transaction.withTransaction(async () => {
+              if (items.length) {
+                const now = new Date();
+                await inventory.bulkWrite(items.map(item => ({
+                  updateOne: {
+                    filter: { pharmacyId: account.pharmacy._id, sku: item.sku },
+                    update: {
+                      $set: { ...item, updatedAt: now },
+                      $setOnInsert: {
+                        pharmacyId: account.pharmacy._id,
+                        createdAt: now
+                      }
+                    },
+                    upsert: true
+                  }
+                })), { ordered: true, session: transaction });
+                await inventory.deleteMany({
+                  pharmacyId: account.pharmacy._id,
+                  sku: { $nin: items.map(item => item.sku) }
+                }, { session: transaction });
+              } else {
+                await inventory.deleteMany(
+                  { pharmacyId: account.pharmacy._id },
+                  { session: transaction }
+                );
+              }
+            });
+          } finally {
+            await transaction.endSession();
+          }
+
+          return send(res, 200, { items });
+        }
+      }
+
+      throw fail(404, 'Not found.');
+    } catch (error) {
+      if (res.headersSent) return;
+      if (error?.status) {
+        return send(res, error.status, { error: error.message });
+      }
+      if (error?.code === 11000) {
+        return send(res, 409, { error: 'That record already exists.' });
+      }
+      console.error('RxDesk admin request failed', {
+        errorName: typeof error?.name === 'string' ? error.name : 'Error',
+        errorCode: typeof error?.code === 'string' || typeof error?.code === 'number'
+          ? error.code
+          : undefined
+      });
+      return send(res, 500, { error: 'The request could not be completed. Please try again.' });
+    }
+  });
+
+  return server;
+}
+
+async function start() {
+  const { client, db } = await connectDatabase(
+    process.env.MONGO_URI,
+    process.env.MONGO_DB_NAME || 'rxdesk'
+  );
+  const secureCookies = process.env.NODE_ENV === 'production' ||
+    process.env.COOKIE_SECURE === 'true';
+  const server = createAdminServer({
+    db,
+    client,
+    secureCookies,
+    publicAppUrl: process.env.PUBLIC_APP_URL || ''
+  });
+  const port = Number(process.env.PORT || 3000);
+  const host = process.env.HOST || '127.0.0.1';
+
+  server.listen(port, host, () => {
+    console.log('RxDesk pharmacy workspace listening at http://' + host + ':' + port);
+    console.log('MongoDB connected. Pharmacy registration is enabled.');
+    console.log('Customer experience remains WhatsApp-first.');
+  });
+
+  const shutdown = async signal => {
+    console.log('RxDesk received ' + signal + '; shutting down.');
+    await new Promise(resolve => server.close(resolve));
+    await client.close();
+    process.exit(0);
+  };
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  start().catch(error => {
+    console.error('RxDesk could not start. Check MONGO_URI, database access and network allowlist.');
+    console.error(error?.name || 'Error');
+    process.exitCode = 1;
+  });
+}
