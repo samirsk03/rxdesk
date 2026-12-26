@@ -363,7 +363,7 @@ export function createAdminServer({
         try { update = applyLineDecision(current, lineId, input?.decision, input?.line, account.user._id); }
         catch (error) { throw fail(400, error.message); }
         const saved = await prescriptions.findOneAndUpdate(
-          { _id: current._id, pharmacyId: account.pharmacy._id, status: 'pending_review' },
+          { _id: current._id, pharmacyId: account.pharmacy._id, status: 'pending_review', updatedAt: current.updatedAt },
           { $set: update }, { returnDocument: 'after' }
         );
         if (!saved) throw fail(409, 'The prescription changed. Refresh and try again.');
