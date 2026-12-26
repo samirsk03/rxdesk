@@ -6,6 +6,7 @@ let activePage = 'overview';
 let editingSku = null;
 let dirty = false;
 let pendingImport = [];
+let prescriptions = [];
 
 function notify(message = '', error = false) {
   const box = $('notice');
@@ -81,12 +82,13 @@ function setPage(page) {
   activePage = page;
   $('overviewPage').hidden = page !== 'overview';
   $('inventoryPage').hidden = page !== 'inventory';
+  $('prescriptionsPage').hidden = page !== 'prescriptions';
   document.querySelectorAll('[data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === page));
-  $('pageTitle').textContent = page === 'overview' ? 'Overview' : 'Inventory';
-  $('pageEyebrow').textContent = page === 'overview' ? 'YOUR PHARMACY' : 'CATALOGUE MANAGEMENT';
+  $('pageTitle').textContent = page === 'overview' ? 'Overview' : page === 'inventory' ? 'Inventory' : 'Prescriptions';
+  $('pageEyebrow').textContent = page === 'overview' ? 'YOUR PHARMACY' : page === 'inventory' ? 'CATALOGUE MANAGEMENT' : 'PHARMACIST REVIEW';
   $('pageDescription').textContent = page === 'overview'
     ? 'A quick view of your pharmacy inventory.'
-    : 'Manage medicine details, stock quantities and selling prices.';
+    : page === 'inventory' ? 'Manage medicine details, stock quantities and selling prices.' : 'Review AI draft lines before any future inventory matching.';
   notify('');
 }
 function statusFor(item) {
@@ -391,11 +393,82 @@ function applyImport() {
   renderAll();
   notify(imported + ' medicine row(s) imported into the draft. Select Save changes to update the pharmacy inventory.');
 }
+function renderPrescriptions() {
+  const list = $('prescriptionList');
+  list.replaceChildren();
+  $('emptyPrescriptions').hidden = prescriptions.length !== 0;
+  prescriptions.forEach(prescription => {
+    const panel = element('article', undefined, 'panel');
+    const heading = element('div', undefined, 'panel-heading');
+    const title = element('div');
+    title.append(element('p', 'SYNTHETIC TEST · ' + new Date(prescription.createdAt).toLocaleString(), 'eyebrow'));
+    title.append(element('h2', prescription.draftLabel || 'Prescription'));
+    heading.append(title, element('span', prescription.status.replaceAll('_',' '), 'stock-badge ' + (prescription.status === 'verified' ? 'available' : 'low')));
+    panel.append(heading);
+    prescription.lines.forEach(line => {
+      const card = element('div', undefined, 'prescription-line');
+      const raw = element('p', 'AI draft: ' + (line.rawDraft || 'Not provided'), 'helper-text');
+      card.append(raw);
+      const fields = element('div', undefined, 'form-grid');
+      const makeField = (label, value, key) => {
+        const wrap = element('label', label, 'form-label');
+        const input = element('input'); input.value = value || ''; input.maxLength = key === 'medicineName' ? 150 : 80;
+        input.disabled = line.status !== 'pending'; input.dataset.field = key;
+        wrap.append(input); fields.append(wrap);
+      };
+      makeField('Medicine name', line.medicineName, 'medicineName');
+      makeField('Strength', line.strength, 'strength');
+      makeField('Dosage form', line.form, 'form');
+      const quantityWrap = element('label', 'Quantity (optional)', 'form-label');
+      const quantity = element('input'); quantity.type='number'; quantity.min='1'; quantity.max='10000'; quantity.step='1'; quantity.value=line.quantity ?? ''; quantity.disabled=line.status !== 'pending'; quantity.dataset.field='quantity';
+      quantityWrap.append(quantity); fields.append(quantityWrap);
+      card.append(fields);
+      const actions = element('div', undefined, 'panel-actions');
+      if (line.status === 'pending') {
+        const verify = element('button', 'Verify this line', 'button button-primary'); verify.type='button';
+        verify.addEventListener('click', () => decidePrescriptionLine(prescription.id, line, card, 'verify'));
+        const reject = element('button', 'Reject line', 'button button-secondary'); reject.type='button';
+        reject.addEventListener('click', () => decidePrescriptionLine(prescription.id, line, card, 'reject'));
+        actions.append(verify, reject);
+      } else actions.append(element('span', line.status === 'verified' ? 'Verified by pharmacist' : 'Rejected', 'stock-badge ' + (line.status === 'verified' ? 'available' : 'out')));
+      card.append(actions); panel.append(card);
+    });
+    list.append(panel);
+  });
+}
+
+async function refreshPrescriptions(showMessage = false) {
+  try {
+    const result = await api('/api/prescriptions');
+    prescriptions = result.prescriptions;
+    renderPrescriptions();
+    if (showMessage) notify('Prescription queue refreshed.');
+  } catch (error) { notify(error.message, true); }
+}
+
+async function createDemoPrescription() {
+  try {
+    await api('/api/prescriptions/demo', 'POST', {source:'synthetic_test'});
+    await refreshPrescriptions();
+    setPage('prescriptions');
+    notify('Synthetic test prescription created. Review each line before verifying.');
+  } catch (error) { notify(error.message, true); }
+}
+
+async function decidePrescriptionLine(prescriptionId, line, card, decision) {
+  const values = Object.fromEntries([...card.querySelectorAll('[data-field]')].map(input => [input.dataset.field, input.value]));
+  try {
+    await api('/api/prescriptions/' + prescriptionId + '/lines/' + line.lineId, 'PATCH', {decision, line:values});
+    await refreshPrescriptions();
+    notify(decision === 'verify' ? 'Medicine line verified by you.' : 'Medicine line rejected.');
+  } catch (error) { notify(error.message, true); }
+}
 async function enterWorkspace(result) {
   account = result;
   const data = await api(inventoryEndpoint());
   inventory = data.items;
   setDirty(false);
+  await refreshPrescriptions();
   showWorkspace();
 }
 
@@ -470,6 +543,7 @@ $('logout').addEventListener('click', logout);
 $('refresh').addEventListener('click', () => refreshInventory(true));
 $('saveInventory').addEventListener('click', saveInventory);
 $('viewInventory').addEventListener('click', () => setPage('inventory'));
+$('createDemoPrescription').addEventListener('click', createDemoPrescription);
 $('overviewAdd').addEventListener('click', () => { setPage('inventory'); openEditor(); });
 $('addMedicine').addEventListener('click', () => openEditor());
 $('closeEditor').addEventListener('click', closeEditor);
