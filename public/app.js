@@ -58,6 +58,7 @@ function showLogin() {
   $('currentPharmacy').hidden = true;
   account = null;
   inventory = [];
+  prescriptions = [];
   dirty = false;
   $('saveInventory').disabled = true;
   $('loginPassword').value = '';
@@ -540,7 +541,7 @@ $('registerTab').addEventListener('click', () => showAuthMode('register'));
 $('loginForm').addEventListener('submit', login);
 $('registerForm').addEventListener('submit', register);
 $('logout').addEventListener('click', logout);
-$('refresh').addEventListener('click', () => refreshInventory(true));
+$('refresh').addEventListener('click', () => activePage === 'prescriptions' ? refreshPrescriptions(true) : refreshInventory(true));
 $('saveInventory').addEventListener('click', saveInventory);
 $('viewInventory').addEventListener('click', () => setPage('inventory'));
 $('createDemoPrescription').addEventListener('click', createDemoPrescription);
