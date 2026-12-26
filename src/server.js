@@ -351,7 +351,7 @@ export function createAdminServer({
         return send(res, 201, { prescription: publicPrescription(record) });
       }
 
-      const prescriptionMatch = path.match(/^\\/api\\/prescriptions\\/([a-f0-9]{24})\\/lines\\/([a-f0-9]{24})$/i);
+      const prescriptionMatch = path.match(/^\/api\/prescriptions\/([a-f0-9]{24})\/lines\/([a-f0-9]{24})$/i);
       if (req.method === 'PATCH' && prescriptionMatch) {
         const account = await requireAccount(req);
         const [, prescriptionId, lineId] = prescriptionMatch;
