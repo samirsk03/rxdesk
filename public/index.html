@@ -26,7 +26,7 @@
       <button class="nav-link active" data-page="overview"><span class="nav-icon">◫</span> Overview</button>
       <button class="nav-link" data-page="inventory"><span class="nav-icon">▤</span> Inventory</button>
       <div class="sidebar-section-label operations-label">OPERATIONS</div>
-      <div class="nav-link disabled-link"><span class="nav-icon">▧</span> Prescriptions <span class="coming-soon">Soon</span></div>
+      <button class="nav-link" data-page="prescriptions"><span class="nav-icon">▧</span> Prescriptions</button>
       <div class="nav-link disabled-link"><span class="nav-icon">▣</span> Orders <span class="coming-soon">Soon</span></div>
       <div class="sidebar-note">
         <span class="whatsapp-mark">◉</span>
@@ -164,6 +164,15 @@
           <div class="info-strip"><span class="info-icon">i</span><div><strong>WhatsApp-first customer experience</strong><p>Your customers will send prescriptions and receive medicine selections, prices and order updates in WhatsApp. This admin workspace is for pharmacy staff only.</p></div></div>
         </section>
 
+        <section id="prescriptionsPage" class="page-content" hidden>
+          <div class="inventory-toolbar">
+            <p class="helper-text">AI output is an unverified draft. Review and verify each medicine line yourself. This test queue contains synthetic data only.</p>
+            <div class="toolbar-spacer"></div>
+            <button id="createDemoPrescription" class="button button-primary">+ Create test prescription</button>
+          </div>
+          <div id="prescriptionList"></div>
+          <div id="emptyPrescriptions" class="empty-state" hidden><span>▧</span><strong>No prescriptions yet</strong><p>Create a synthetic test prescription to try the pharmacist review flow.</p></div>
+        </section>
         <section id="inventoryPage" class="page-content" hidden>
           <div class="inventory-toolbar">
             <div class="search-wrap"><span>⌕</span><input id="searchInventory" type="search" placeholder="Search name, SKU or strength…" aria-label="Search inventory"></div>
