@@ -1,1 +1,178 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RxDesk | Pharmacy SaaS</title><link rel="stylesheet" href="/style.css"></head><body><header><div class="brand"><span class="mark">+</span><div><strong>RxDesk</strong><small>PHARMACY WORKSPACE</small></div></div><span class="tag">LOCAL DEMO</span></header><main><div class="intro"><div><p class="eyebrow">MULTI-PHARMACY PLATFORM</p><h1>Prescription to quotation.</h1><p>Check catalog availability and estimated prices in one place.</p></div><label>Pharmacy<select id="pharmacy"></select></label></div><nav><button id="customerTab" class="active">Customer portal</button><button id="adminTab">Inventory admin</button></nav><div id="message" role="status" aria-live="polite"></div><section id="customer"><div class="layout"><article><p class="step">01 / PRESCRIPTION</p><h2>Upload or try a sample</h2><p>Use synthetic or properly anonymised images only. No real patient information in this prototype.</p><label class="upload">Select JPG, PNG or WebP (max 5 MB)<input id="photo" type="file" accept="image/jpeg,image/png,image/webp"></label><label class="check"><input type="checkbox" id="consent"> I confirm this is a synthetic or properly anonymised test image and may be sent to the AI provider.</label><div class="actions"><button id="read" class="primary">Read image</button><button id="sample">Try sample</button></div><p class="muted" id="visionStatus"></p></article><article><p class="step">02 / EXTRACTED ITEMS</p><h2>Review medicine lines</h2><p>Confirm the exact printed fields. Missing details require manual review.</p><div id="lines"></div><div class="actions"><button id="add">+ Add line</button><button id="quote" class="primary">Check availability &amp; price</button></div></article></div><article id="result" hidden><p class="step">03 / PRELIMINARY QUOTE</p><h2>Availability &amp; estimate</h2><div id="results"></div><div class="total"><span>Available items subtotal</span><strong id="total"></strong></div><p id="partial"></p><p class="muted">Not a prescription approval. Stock is not reserved. Payment and dispensing are disabled in this prototype.</p></article></section><section id="admin" hidden><article><p class="step">PHARMACY ADMIN</p><h2>Manage inventory</h2><p>Enter the selected pharmacy's local admin token printed in your server terminal. Tokens and changes reset on restart.</p><label>Admin token<input id="token" type="password" autocomplete="off"></label><div class="actions"><button id="load" class="primary">Load inventory</button><button id="addStock" disabled>+ Add item</button><button id="save" disabled>Save inventory</button></div><div id="stock"></div></article></section></main><footer>RxDesk · Development prototype · Synthetic inventory · No real transactions</footer><script src="/app.js" type="module"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102c26">
+  <title>RxDesk | Pharmacy Admin</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="RxDesk home">
+      <span class="brand-mark">Rx</span>
+      <span><strong>RxDesk</strong><small>PHARMACY OPERATIONS</small></span>
+    </a>
+    <div class="topbar-actions">
+      <span class="environment-pill"><span class="environment-dot"></span> DEMO WORKSPACE</span>
+      <label class="pharmacy-switcher">PHARMACY
+        <select id="pharmacy" aria-label="Choose demo pharmacy"></select>
+      </label>
+      <button id="logout" class="quiet-button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-section-label">WORKSPACE</div>
+      <button class="nav-link active" data-page="overview"><span class="nav-icon">◫</span> Overview</button>
+      <button class="nav-link" data-page="inventory"><span class="nav-icon">▤</span> Inventory</button>
+      <div class="sidebar-section-label operations-label">OPERATIONS</div>
+      <div class="nav-link disabled-link"><span class="nav-icon">▧</span> Prescriptions <span class="coming-soon">Soon</span></div>
+      <div class="nav-link disabled-link"><span class="nav-icon">▣</span> Orders <span class="coming-soon">Soon</span></div>
+      <div class="sidebar-note">
+        <span class="whatsapp-mark">◉</span>
+        <strong>Customer conversations</strong>
+        <p>Customers interact with your pharmacy through WhatsApp. RxDesk manages the pharmacy workspace here.</p>
+      </div>
+      <div class="sidebar-bottom">RXDESK · DEVELOPMENT BUILD</div>
+    </aside>
+
+    <main class="main-content">
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+      <section id="loginView" class="login-wrap">
+        <div class="login-card">
+          <div class="login-symbol">Rx</div>
+          <p class="eyebrow">PHARMACY WORKSPACE</p>
+          <h1>Welcome back.</h1>
+          <p class="login-copy">Sign in to manage your pharmacy inventory and pricing.</p>
+          <label class="form-label" for="adminToken">Demo admin token</label>
+          <input id="adminToken" type="password" autocomplete="off" placeholder="Paste the token from your server terminal">
+          <p class="helper-text">For this prototype, the local demo token is printed when you start the server. Authentication and persistent pharmacy accounts are part of the production foundation.</p>
+          <button id="login" class="button button-primary button-wide">Open pharmacy workspace</button>
+          <div class="login-foot"><span class="status-dot"></span> Demo environment · No real pharmacy or patient data</div>
+        </div>
+      </section>
+
+      <section id="workspace" hidden>
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow" id="pageEyebrow">YOUR PHARMACY</p>
+            <h1 id="pageTitle">Overview</h1>
+            <p id="pageDescription">A quick view of your pharmacy inventory.</p>
+          </div>
+          <div class="heading-actions">
+            <span id="connectionState" class="connection-state"><span class="status-dot"></span> Inventory loaded</span>
+            <button id="refresh" class="button button-secondary">Refresh</button>
+            <button id="saveInventory" class="button button-primary" disabled>Save changes</button>
+          </div>
+        </div>
+
+        <section id="overviewPage" class="page-content">
+          <div class="stat-grid">
+            <article class="stat-card">
+              <div class="stat-top"><span class="stat-label">Medicine SKUs</span><span class="stat-icon">▤</span></div>
+              <strong id="statSkus">0</strong>
+              <span class="stat-foot">Unique inventory items</span>
+            </article>
+            <article class="stat-card">
+              <div class="stat-top"><span class="stat-label">Total stock units</span><span class="stat-icon">▦</span></div>
+              <strong id="statUnits">0</strong>
+              <span class="stat-foot">Across all listed medicines</span>
+            </article>
+            <article class="stat-card stat-warning">
+              <div class="stat-top"><span class="stat-label">Low stock</span><span class="stat-icon">!</span></div>
+              <strong id="statLow">0</strong>
+              <span class="stat-foot">5 units or fewer</span>
+            </article>
+            <article class="stat-card stat-danger">
+              <div class="stat-top"><span class="stat-label">Out of stock</span><span class="stat-icon">×</span></div>
+              <strong id="statOut">0</strong>
+              <span class="stat-foot">Items needing replenishment</span>
+            </article>
+          </div>
+
+          <div class="overview-grid">
+            <article class="panel">
+              <div class="panel-heading">
+                <div><p class="eyebrow">ATTENTION REQUIRED</p><h2>Low stock medicines</h2></div>
+                <button id="viewInventory" class="text-button">View inventory →</button>
+              </div>
+              <div id="lowStockList" class="low-stock-list"></div>
+            </article>
+            <article class="panel value-panel">
+              <p class="eyebrow">INVENTORY SNAPSHOT</p>
+              <h2>Stock value</h2>
+              <strong id="stockValue" class="stock-value">₹0.00</strong>
+              <p class="helper-text">Estimated value at your entered selling prices. This is an inventory snapshot, not an accounting valuation.</p>
+              <div class="snapshot-divider"></div>
+              <div class="snapshot-row"><span>Items in catalogue</span><strong id="snapshotCount">0</strong></div>
+              <div class="snapshot-row"><span>Available items</span><strong id="snapshotAvailable">0</strong></div>
+              <button id="overviewAdd" class="button button-primary button-wide">+ Add a medicine</button>
+            </article>
+          </div>
+          <div class="info-strip"><span class="info-icon">i</span><div><strong>WhatsApp-first customer experience</strong><p>Your customers will send prescriptions and receive medicine selections, prices and order updates in WhatsApp. This admin workspace is for pharmacy staff only.</p></div></div>
+        </section>
+
+        <section id="inventoryPage" class="page-content" hidden>
+          <div class="inventory-toolbar">
+            <div class="search-wrap"><span>⌕</span><input id="searchInventory" type="search" placeholder="Search name, SKU or strength…" aria-label="Search inventory"></div>
+            <select id="stockFilter" class="filter-select" aria-label="Filter stock status">
+              <option value="all">All stock</option><option value="available">In stock</option><option value="low">Low stock</option><option value="out">Out of stock</option>
+            </select>
+            <div class="toolbar-spacer"></div>
+            <button id="downloadTemplate" class="button button-secondary">Download template</button>
+            <label class="button button-secondary import-button" for="csvFile">↑ Import CSV<input id="csvFile" type="file" accept=".csv,text/csv" hidden></label>
+            <button id="exportCsv" class="button button-secondary">Export</button>
+            <button id="addMedicine" class="button button-primary">+ Add medicine</button>
+          </div>
+
+          <section id="importPanel" class="panel import-panel" hidden>
+            <div class="panel-heading"><div><p class="eyebrow">BULK INVENTORY</p><h2>Review CSV import</h2></div><button id="cancelImport" class="icon-button" aria-label="Close import preview">×</button></div>
+            <p id="importSummary" class="helper-text"></p>
+            <div id="importErrors" class="import-errors"></div>
+            <div class="table-wrap preview-table-wrap"><table><thead><tr><th>SKU</th><th>Medicine</th><th>Strength</th><th>Stock</th><th>Price / unit</th><th>Action</th></tr></thead><tbody id="importRows"></tbody></table></div>
+            <div class="panel-actions"><button id="applyImport" class="button button-primary">Apply valid rows</button><button id="cancelImportBottom" class="button button-secondary">Cancel</button></div>
+          </section>
+
+          <section id="medicineEditor" class="panel medicine-editor" hidden>
+            <div class="panel-heading"><div><p class="eyebrow">MEDICINE DETAILS</p><h2 id="editorTitle">Add medicine</h2></div><button id="closeEditor" class="icon-button" aria-label="Close medicine form">×</button></div>
+            <form id="medicineForm">
+              <div class="form-grid">
+                <label class="form-label">SKU / Barcode<input id="fieldSku" maxlength="150" required placeholder="e.g. MED-001"></label>
+                <label class="form-label">Medicine name<input id="fieldName" maxlength="150" required placeholder="e.g. Paracetamol"></label>
+                <label class="form-label">Strength<input id="fieldStrength" maxlength="150" required placeholder="e.g. 500 mg"></label>
+                <label class="form-label">Dosage form<input id="fieldForm" maxlength="150" required placeholder="e.g. tablet"></label>
+                <label class="form-label">Selling unit<input id="fieldUnit" maxlength="150" required placeholder="e.g. strip, tablet, bottle"></label>
+                <label class="form-label">Stock quantity<input id="fieldStock" type="number" min="0" step="1" required placeholder="0"></label>
+                <label class="form-label">Selling price per unit (₹)<input id="fieldPrice" type="number" min="0" step="0.01" required placeholder="0.00"></label>
+              </div>
+              <p class="helper-text">Use a consistent selling unit. For example, if the price is per strip, enter stock in strips—not individual tablets.</p>
+              <div class="panel-actions"><button class="button button-primary" type="submit">Save medicine to draft</button><button id="cancelEditor" class="button button-secondary" type="button">Cancel</button></div>
+            </form>
+          </section>
+
+          <article class="panel inventory-panel">
+            <div class="panel-heading inventory-panel-heading">
+              <div><p class="eyebrow">PHARMACY CATALOGUE</p><h2>Inventory <span id="inventoryCount" class="count-pill">0</span></h2></div>
+              <span class="table-note">Changes are saved only when you select Save changes.</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Medicine</th><th>SKU</th><th>Strength</th><th>Form</th><th>Unit</th><th>Stock</th><th>Price / unit</th><th>Status</th><th></th></tr></thead>
+                <tbody id="inventoryRows"></tbody>
+              </table>
+            </div>
+            <div id="emptyInventory" class="empty-state" hidden><span>▤</span><strong>No medicines found</strong><p>Try another search or add your first medicine.</p></div>
+            <div class="table-footer"><span id="tableResultCount">Showing 0 medicines</span><span>Prices are stored in paise for accurate calculations.</span></div>
+          </article>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <footer>RxDesk · Pharmacy admin prototype · Customer experience remains on WhatsApp</footer>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
