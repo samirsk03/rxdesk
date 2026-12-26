@@ -16,6 +16,7 @@ import {
 } from './auth.js';
 import { connectDatabase } from './database.js';
 import { validateInventory } from './core.js';
+import { makeSyntheticPrescription, applyLineDecision, publicPrescription } from './prescriptions.js';
 
 const MAX_BODY_BYTES = 7_100_000;
 const staticFiles = {
@@ -98,6 +99,7 @@ export function createAdminServer({
   const users = db.collection('users');
   const inventory = db.collection('inventory');
   const sessions = db.collection('sessions');
+  const prescriptions = db.collection('prescriptions');
 
   async function findAccount(req) {
     const token = parseCookies(req.headers.cookie).rxdesk_session;
@@ -329,6 +331,44 @@ export function createAdminServer({
         }
       }
 
+      if (path === '/api/prescriptions') {
+        const account = await requireAccount(req);
+        if (req.method === 'GET') {
+          const records = await prescriptions.find({ pharmacyId: account.pharmacy._id },
+            { projection: { audit: 0, pharmacyId: 0, createdBy: 0 } }
+          ).sort({ createdAt: -1 }).limit(100).toArray();
+          return send(res, 200, { prescriptions: records.map(publicPrescription) });
+        }
+      }
+
+      if (req.method === 'POST' && path === '/api/prescriptions/demo') {
+        const account = await requireAccount(req);
+        const input = await readJson(req);
+        if (input?.source !== 'synthetic_test') throw fail(400, 'Only synthetic test prescriptions can be created in this development build.');
+        const record = makeSyntheticPrescription(account.pharmacy._id, account.user._id);
+        const result = await prescriptions.insertOne(record);
+        record._id = result.insertedId;
+        return send(res, 201, { prescription: publicPrescription(record) });
+      }
+
+      const prescriptionMatch = path.match(/^\/api\/prescriptions\/([a-f0-9]{24})\/lines\/([a-f0-9]{24})$/i);
+      if (req.method === 'PATCH' && prescriptionMatch) {
+        const account = await requireAccount(req);
+        const [, prescriptionId, lineId] = prescriptionMatch;
+        const input = await readJson(req);
+        const current = await prescriptions.findOne({ _id: new ObjectId(prescriptionId), pharmacyId: account.pharmacy._id });
+        if (!current) throw fail(404, 'Prescription not found.');
+        if (current.status !== 'pending_review') throw fail(409, 'This prescription is no longer awaiting review.');
+        let update;
+        try { update = applyLineDecision(current, lineId, input?.decision, input?.line, account.user._id); }
+        catch (error) { throw fail(400, error.message); }
+        const saved = await prescriptions.findOneAndUpdate(
+          { _id: current._id, pharmacyId: account.pharmacy._id, status: 'pending_review', updatedAt: current.updatedAt },
+          { $set: update }, { returnDocument: 'after' }
+        );
+        if (!saved) throw fail(409, 'The prescription changed. Refresh and try again.');
+        return send(res, 200, { prescription: publicPrescription(saved) });
+      }
       throw fail(404, 'Not found.');
     } catch (error) {
       if (res.headersSent) return;
