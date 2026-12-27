@@ -79,7 +79,6 @@ export default function ConnectWhatsAppPage() {
 
   async function connect() {
     if (!sdkReady || !window.FB) { setMessage('Meta login is still loading. Please wait a moment.'); return; }
-    if (!/^\\d{6}$/.test(pin)) { setMessage('Enter a six-digit registration PIN. For a WhatsApp Business App coexistence flow, the PIN is not used.'); return; }
     setBusy(true);
     setMessage('Preparing a secure signup session…');
     try {
@@ -130,7 +129,7 @@ export default function ConnectWhatsAppPage() {
           <input inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={event => setPin(event.target.value.replace(/\\D/g, '').slice(0, 6))} placeholder="Create or enter a 6-digit PIN"/>
         </label>
         <p className="small">For standard Cloud API onboarding, Meta requires a six-digit two-step verification PIN. It is sent only during registration and is not stored by RxDesk. If you use WhatsApp Business App coexistence, the PIN is not used.</p>
-        <button className="primaryButton" onClick={connect} disabled={busy || !sdkReady || pin.length !== 6}>{busy ? 'Connecting…' : sdkReady ? 'Continue with Meta' : 'Loading Meta login…'}</button>
+        <button className="primaryButton" onClick={connect} disabled={busy || !sdkReady}>{busy ? 'Connecting…' : sdkReady ? 'Continue with Meta' : 'Loading Meta login…'}</button>
         <p className="message" role="status">{message}</p>
         {connection && <div className="panel">
           <p className="eyebrow">CONNECTED NUMBER</p>
