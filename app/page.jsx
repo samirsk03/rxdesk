@@ -7,7 +7,7 @@ const blankRegistration={pharmacyName:'',ownerName:'',email:'',phone:'',addressL
 export default function HomePage(){
   const [status,setStatus]=useState('Connecting…'),[account,setAccount]=useState(null),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[tab,setTab]=useState('Overview');
   const [mode,setMode]=useState('login'),[registration,setRegistration]=useState(blankRegistration);
-  const [items,setItems]=useState([]),[prescriptions,setPrescriptions]=useState([]),[inventoryJson,setInventoryJson]=useState('[]'),[lineDrafts,setLineDrafts]=useState({}),[matchResults,setMatchResults]=useState({}),[quantities,setQuantities]=useState({});
+  const [items,setItems]=useState([]),[prescriptions,setPrescriptions]=useState([]),[selections,setSelections]=useState([]),[inventoryJson,setInventoryJson]=useState('[]'),[lineDrafts,setLineDrafts]=useState({}),[matchResults,setMatchResults]=useState({}),[quantities,setQuantities]=useState({});
 
   async function api(path,options={}){
     const response=await fetch('/api/'+path,{credentials:'same-origin',...options,headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}});
@@ -16,8 +16,8 @@ export default function HomePage(){
     return data;
   }
   async function loadWorkspace(){
-    const [inv,rx]=await Promise.all([api('inventory'),api('prescriptions')]);
-    setItems(inv.items||[]);setInventoryJson(JSON.stringify(inv.items||[],null,2));setPrescriptions(rx.prescriptions||[]);
+    const [inv,rx,wa]=await Promise.all([api('inventory'),api('prescriptions'),api('whatsapp/selections')]);
+    setItems(inv.items||[]);setInventoryJson(JSON.stringify(inv.items||[],null,2));setPrescriptions(rx.prescriptions||[]);setSelections(wa.selections||[]);
   }
   async function loadSession(){
     try{const d=await api('auth/me');setAccount(d.authenticated?d:null);setStatus('Connected to RxDesk');if(d.authenticated)await loadWorkspace();}
@@ -35,7 +35,7 @@ export default function HomePage(){
     catch(e){setMessage(e.message);}finally{setBusy(false);}
   }
   async function signOut(){
-    setBusy(true);try{await api('auth/logout',{method:'POST',body:'{}'});setAccount(null);setItems([]);setPrescriptions([]);setTab('Overview');}
+    setBusy(true);try{await api('auth/logout',{method:'POST',body:'{}'});setAccount(null);setItems([]);setPrescriptions([]);setSelections([]);setTab('Overview');}
     catch(e){setMessage(e.message);}finally{setBusy(false);}
   }
   async function refresh(){setBusy(true);try{await loadWorkspace();setMessage('Workspace refreshed.');}catch(e){setMessage(e.message);}finally{setBusy(false);}}
@@ -74,6 +74,13 @@ export default function HomePage(){
     try{await api('prescriptions/'+p.id+'/approve-send',{method:'POST',body:JSON.stringify({items:selected})});await loadWorkspace();setMessage('Approved test list sent.');}
     catch(e){setMessage(e.message);}finally{setBusy(false);}
   }
+  async function reviewSelection(selection,decision){
+    const verb=decision==='approve'?'approve':'reject';
+    if(!window.confirm('Are you sure you want to '+verb+' this customer medicine selection? This does not create an order, reserve stock or take payment.'))return;
+    setBusy(true);setMessage('');
+    try{await api('whatsapp/selections/'+selection.id+'/review',{method:'POST',body:JSON.stringify({decision})});await loadWorkspace();setMessage('Customer selection '+(decision==='approve'?'approved':'rejected')+'.');}
+    catch(e){setMessage(e.message);}finally{setBusy(false);}
+  }
   async function retryWhatsApp(){
     setBusy(true);setMessage('');
     try{const d=await api('whatsapp/retry',{method:'POST',body:'{}'});await loadWorkspace();setMessage('WhatsApp queue checked: '+d.processed+' event(s) processed.');}
@@ -106,7 +113,7 @@ export default function HomePage(){
         {p.lines?.map(line=>{const d=draftFor(p,line);return <div key={line.lineId} style={{padding:'12px 0',borderBottom:'1px solid #e5ebe7'}}><p className="small">Original draft: {line.rawDraft}</p><div className="grid" style={{gridTemplateColumns:'repeat(4,minmax(0,1fr))'}}><label>Medicine<input value={d.medicineName} disabled={line.status!=='pending'} onChange={e=>updateDraft(p,line,'medicineName',e.target.value)}/></label><label>Strength<input value={d.strength} disabled={line.status!=='pending'} onChange={e=>updateDraft(p,line,'strength',e.target.value)}/></label><label>Form<input value={d.form} disabled={line.status!=='pending'} onChange={e=>updateDraft(p,line,'form',e.target.value)}/></label><label>Quantity<input type="number" min="1" value={d.quantity} disabled={line.status!=='pending'} onChange={e=>updateDraft(p,line,'quantity',e.target.value)}/></label></div><div className="inline" style={{marginTop:10}}><span className="pill">{line.status}</span>{line.status==='pending'&&<><button className="secondary" disabled={busy} onClick={()=>decideLine(p,line,'verify')}>Verify line</button><button className="secondary" disabled={busy} onClick={()=>decideLine(p,line,'reject')}>Reject line</button></>}</div></div>})}
         {p.status==='verified'&&<div style={{marginTop:16}}><button className="secondary" disabled={busy} onClick={()=>matchInventory(p)}>Match exact inventory</button>{matchResults[p.id]&&<div style={{marginTop:12}}>{matchResults[p.id].lines.map(m=><div key={m.lineId} className="lineRow"><div><strong>{m.medicineName}</strong><div className="small">{m.reason}</div></div><div className="small">{m.status==='exact_match_needs_quantity_review'?m.sku:'No SKU'}</div>{m.status==='exact_match_needs_quantity_review'?<label>Qty<input type="number" min="1" max={m.stock} value={quantities[p.id+':'+m.lineId]??1} onChange={e=>setQuantities(old=>({...old,[p.id+':'+m.lineId]:e.target.value}))}/></label>:<span className="pill">{m.status}</span>}<span className="small">{m.stock===undefined?'':('Stock '+m.stock)}</span></div>)}{p.source==='whatsapp_test'&&<button className="primaryButton" style={{marginTop:14}} disabled={busy} onClick={()=>approveList(p)}>Approve & send list to test WhatsApp</button>}</div>}</div>}
       </article>)}{!prescriptions.length&&<article className="panel"><div className="empty">No prescriptions in this pharmacy.</div><button className="secondary" onClick={createDemo} disabled={busy}>Create synthetic test prescription</button></article>}</>}
-      {tab==='WhatsApp'&&<article className="panel"><div className="panelHead"><div><p className="eyebrow">TEST INTEGRATION</p><h2>WhatsApp queue</h2><p className="small">Preview deployment only · synthetic test recipients only</p></div><button className="secondary" onClick={retryWhatsApp} disabled={busy}>Retry queued events</button></div><p className="muted">Incoming test messages are saved to MongoDB before background processing. Prescription images are processed in memory and are not stored. The pharmacist must verify every line before any availability list can be sent.</p><div className="tableWrap"><table><thead><tr><th>RECEIVED</th><th>STATUS</th><th>DELIVERY</th><th>LINES</th></tr></thead><tbody>{prescriptions.filter(p=>p.source==='whatsapp_test').map(p=><tr key={p.id}><td>{new Date(p.createdAt).toLocaleString()}</td><td>{p.status}</td><td>{p.deliveryStatus||'Not sent'}</td><td>{p.lines?.length||0}</td></tr>)}</tbody></table>{!prescriptions.some(p=>p.source==='whatsapp_test')&&<div className="empty">No WhatsApp test prescriptions yet.</div>}</div></article>}
+      {tab==='WhatsApp'&&<article className="panel"><div className="panelHead"><div><p className="eyebrow">TEST INTEGRATION</p><h2>WhatsApp queue</h2><p className="small">Preview deployment only · synthetic test recipients only</p></div><button className="secondary" onClick={retryWhatsApp} disabled={busy}>Retry queued events</button></div><p className="muted">Incoming test messages are saved to MongoDB before background processing. Prescription images are processed in memory and are not stored. The pharmacist must verify every line before any availability list can be sent.</p><div className="tableWrap"><table><thead><tr><th>RECEIVED</th><th>STATUS</th><th>DELIVERY</th><th>LINES</th></tr></thead><tbody>{prescriptions.filter(p=>p.source==='whatsapp_test').map(p=><tr key={p.id}><td>{new Date(p.createdAt).toLocaleString()}</td><td>{p.status}</td><td>{p.deliveryStatus||'Not sent'}</td><td>{p.lines?.length||0}</td></tr>)}</tbody></table>{!prescriptions.some(p=>p.source==='whatsapp_test')&&<div className="empty">No WhatsApp test prescriptions yet.</div>}</div><div style={{marginTop:24}}><div className="panelHead"><div><p className="eyebrow">CUSTOMER REQUESTS</p><h2>Selections awaiting pharmacist review</h2></div><span className="pill">{selections.length} pending</span></div><div className="tableWrap"><table><thead><tr><th>SUBMITTED</th><th>CUSTOMER</th><th>SELECTED MEDICINES</th><th>STATUS</th><th>REVIEW</th></tr></thead><tbody>{selections.map(s=><tr key={s.id}><td>{s.submittedAt?new Date(s.submittedAt).toLocaleString():'—'}</td><td>{s.customer}</td><td>{s.items.map(i=>i.name+' '+i.strength+' · '+i.quantity+' '+i.unit).join('; ')}</td><td>{s.status}</td><td><div className="inline"><button className="secondary" disabled={busy} onClick={()=>reviewSelection(s,'approve')}>Approve</button><button className="secondary" disabled={busy} onClick={()=>reviewSelection(s,'reject')}>Reject</button></div></td></tr>)}</tbody></table>{!selections.length&&<div className="empty">No customer selections are waiting for review.</div>}</div></div></article>}
     </section>}
     <footer>RXDESK · NEXT.JS FULL-STACK MIGRATION · SYNTHETIC TEST DATA ONLY</footer>
   </main>;
