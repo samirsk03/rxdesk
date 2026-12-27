@@ -10,6 +10,7 @@ import { matchVerifiedPrescription } from './matching.js';
 import { getDatabase } from './vercel-db.js';
 import { graphSender, parseTenants } from './whatsapp.js';
 import { processWhatsAppQueue } from './whatsapp-vercel.js';
+import { buildMedicineSelectionMessage } from './whatsapp-selection.js';
 
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const json=(status,data,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -144,7 +145,7 @@ export async function handleApiRequest(request){
       const tenant=tenants.get(prescription.sourcePhoneNumberId);
       if(!sender||!tenant||tenant.slug!==account.pharmacy.slug||!tenant.testRecipients.has(prescription.customerPhone))throw fail(403,'The original customer is not an allowlisted test recipient for this pharmacy.');
       const input=await readJson(request);
-      if(!Array.isArray(input?.items)||input.items.length<1||input.items.length>prescription.lines.length)throw fail(400,'Select at least one verified medicine.');
+      if(!Array.isArray(input?.items)||input.items.length<1||input.items.length>10||input.items.length>prescription.lines.length)throw fail(400,'Select between one and ten verified medicines for this WhatsApp list.');
       const selected=[],seen=new Set(),requested=new Map();
       for(const choice of input.items){
         if(!choice||typeof choice.lineId!=='string'||typeof choice.sku!=='string'||seen.has(choice.lineId))throw fail(400,'The approved medicine selection is invalid.');
@@ -153,13 +154,13 @@ export async function handleApiRequest(request){
         const item=await inventory.findOne({pharmacyId:account.pharmacy._id,sku:choice.sku});
         if(!item||item.name.trim().toLowerCase()!==line.medicineName.trim().toLowerCase()||item.strength.trim().toLowerCase()!==line.strength.trim().toLowerCase()||item.form.trim().toLowerCase()!==line.form.trim().toLowerCase())throw fail(409,'An approved item no longer matches the verified prescription and inventory. Match inventory again.');
         const combined=(requested.get(item.sku)||0)+quantity;if(combined>item.stock)throw fail(409,'Approved quantity exceeds current stock for '+item.name+'.');requested.set(item.sku,combined);
-        selected.push({lineId:line.lineId,sku:item.sku,name:item.name,strength:item.strength,form:item.form,quantity,unit:item.unit,pricePaise:item.pricePaise});
+        selected.push({lineId:line.lineId,sku:item.sku,name:item.name,strength:item.strength,form:item.form,quantity,unit:item.unit,pricePaise:item.pricePaise,stock:item.stock});
       }
       const total=selected.reduce((sum,item)=>sum+item.quantity*item.pricePaise,0);if(!Number.isSafeInteger(total))throw fail(400,'The approved total is too large.');
-      const money=n=>'₹'+(n/100).toFixed(2),message=['Pharmacist-reviewed medicine list from '+account.pharmacy.name+':','',...selected.map((item,i)=>(i+1)+'. '+item.name+' '+item.strength+' ('+item.form+')\n   Qty: '+item.quantity+' '+item.unit+' × '+money(item.pricePaise)+' = '+money(item.quantity*item.pricePaise)),'','Total: '+money(total),'','This is a pharmacist-approved availability and price list, not an order. Reply to the pharmacy to confirm.'].join('\n');
-      const now=new Date(),claimed=await prescriptions.findOneAndUpdate({_id:prescription._id,pharmacyId:account.pharmacy._id,status:'verified','delivery.status':{$exists:false}},{$set:{delivery:{status:'sending',approvedItems:selected,totalPaise:total,approvedBy:account.user._id,approvedAt:now,message},updatedAt:now},$push:{audit:{action:'whatsapp_test_list_approved',userId:account.user._id,at:now}}},{returnDocument:'after'});
+      const interactive=buildMedicineSelectionMessage(prescription._id.toString(),selected);
+      const now=new Date(),claimed=await prescriptions.findOneAndUpdate({_id:prescription._id,pharmacyId:account.pharmacy._id,status:'verified','delivery.status':{$exists:false}},{$set:{delivery:{status:'sending',approvedItems:selected,totalPaise:total,approvedBy:account.user._id,approvedAt:now},updatedAt:now},$push:{audit:{action:'whatsapp_test_list_approved',userId:account.user._id,at:now}}},{returnDocument:'after'});
       if(!claimed)throw fail(409,'This prescription has already been approved or changed. Refresh the queue.');
-      try{await sender({phone:prescription.sourcePhoneNumberId,to:prescription.customerPhone,text:message});}
+      try{await sender({phone:prescription.sourcePhoneNumberId,to:prescription.customerPhone,interactive});}
       catch{await prescriptions.updateOne({_id:prescription._id,pharmacyId:account.pharmacy._id,'delivery.status':'sending'},{$set:{'delivery.status':'send_failed','delivery.failedAt':new Date()}});throw fail(502,'WhatsApp send could not be confirmed. Check the test chat before taking further action.');}
       await prescriptions.updateOne({_id:prescription._id,pharmacyId:account.pharmacy._id,'delivery.status':'sending'},{$set:{'delivery.status':'sent','delivery.sentAt':new Date()}});
       return json(200,{success:true,deliveryStatus:'sent'});
