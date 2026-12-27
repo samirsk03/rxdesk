@@ -90,4 +90,11 @@ test('public prescription omits tenant IDs, user IDs and audit details', () => {
   assert.equal('pharmacyId' in output, false);
   assert.equal('audit' in output, false);
   assert.equal('createdBy' in output, false);
+  assert.equal('customerPhone' in output, false);
+  assert.equal('sourcePhoneNumberId' in output, false);
+  prescription.delivery = { status: 'sent', sentAt: new Date() };
+  const delivered = publicPrescription(prescription);
+  assert.equal(delivered.deliveryStatus, 'sent');
+  assert.ok(delivered.deliveredAt instanceof Date);
+  assert.equal('delivery' in delivered, false);
 });
