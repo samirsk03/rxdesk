@@ -9,6 +9,7 @@ import { makeSyntheticPrescription, applyLineDecision, publicPrescription } from
 import { matchVerifiedPrescription } from './matching.js';
 import { getDatabase } from './vercel-db.js';
 import { graphSender, parseTenants } from './whatsapp.js';
+import { decryptWhatsAppToken, getWhatsAppConnectionByPhoneNumberId } from './whatsapp-connections.js';
 import { processWhatsAppQueue } from './whatsapp-vercel.js';
 import { buildMedicineSelectionMessage } from './whatsapp-selection.js';
 
@@ -143,8 +144,11 @@ export async function handleApiRequest(request){
       let tenants;try{tenants=parseTenants(process.env.WHATSAPP_TENANTS_JSON);}catch{throw fail(503,'WhatsApp test routing is not configured.');}
       const tenant=tenants.get(selection.phoneNumberId);
       if(!tenant||tenant.slug!==account.pharmacy.slug||!tenant.testRecipients.has(selection.customerPhone))throw fail(403,'This customer is not an allowlisted test recipient for this pharmacy.');
-      const sender=process.env.WHATSAPP_ACCESS_TOKEN&&process.env.WHATSAPP_GRAPH_VERSION?graphSender({token:process.env.WHATSAPP_ACCESS_TOKEN,version:process.env.WHATSAPP_GRAPH_VERSION}):null;
-      if(!sender)throw fail(503,'WhatsApp test sending is not configured.');
+      const connection=await getWhatsAppConnectionByPhoneNumberId(db,selection.phoneNumberId);
+      if(!connection||!connection.pharmacyId.equals(account.pharmacy._id))throw fail(409,'This pharmacy has no active WhatsApp connection for the original customer chat.');
+      const token=decryptWhatsAppToken(connection.accessToken);
+      const sender=process.env.WHATSAPP_GRAPH_VERSION?graphSender({token,version:process.env.WHATSAPP_GRAPH_VERSION}):null;
+      if(!sender)throw fail(503,'WhatsApp Graph API version is not configured.');
       const now=new Date(),status=decision==='approve'?'pharmacist_approved':'rejected';
       const claimed=await selections.findOneAndUpdate({_id:selectionKey,pharmacyId:account.pharmacy._id,status:'pending_pharmacist_review'},{$set:{status,reviewedBy:account.user._id,reviewedAt:now,updatedAt:now}},{returnDocument:'after'});
       if(!claimed)throw fail(409,'This selection has already been reviewed.');
@@ -186,9 +190,13 @@ export async function handleApiRequest(request){
       if(prescription.delivery?.status)throw fail(409,'A send attempt already exists. Refresh the queue.');
       if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw fail(503,'WhatsApp test sending is disabled for this deployment.');
       let tenants;try{tenants=parseTenants(process.env.WHATSAPP_TENANTS_JSON);}catch{throw fail(503,'WhatsApp test routing is not configured.');}
-      const sender=process.env.WHATSAPP_ACCESS_TOKEN&&process.env.WHATSAPP_GRAPH_VERSION?graphSender({token:process.env.WHATSAPP_ACCESS_TOKEN,version:process.env.WHATSAPP_GRAPH_VERSION}):null;
       const tenant=tenants.get(prescription.sourcePhoneNumberId);
-      if(!sender||!tenant||tenant.slug!==account.pharmacy.slug||!tenant.testRecipients.has(prescription.customerPhone))throw fail(403,'The original customer is not an allowlisted test recipient for this pharmacy.');
+      if(!tenant||tenant.slug!==account.pharmacy.slug||!tenant.testRecipients.has(prescription.customerPhone))throw fail(403,'The original customer is not an allowlisted test recipient for this pharmacy.');
+      const connection=await getWhatsAppConnectionByPhoneNumberId(db,prescription.sourcePhoneNumberId);
+      if(!connection||!connection.pharmacyId.equals(account.pharmacy._id))throw fail(409,'This pharmacy has no active WhatsApp connection for the original customer chat.');
+      const token=decryptWhatsAppToken(connection.accessToken);
+      const sender=process.env.WHATSAPP_GRAPH_VERSION?graphSender({token,version:process.env.WHATSAPP_GRAPH_VERSION}):null;
+      if(!sender)throw fail(503,'WhatsApp Graph API version is not configured.');
       const input=await readJson(request);
       if(!Array.isArray(input?.items)||input.items.length<1||input.items.length>10||input.items.length>prescription.lines.length)throw fail(400,'Select between one and ten verified medicines for this WhatsApp list.');
       const selected=[],seen=new Set(),requested=new Map();
