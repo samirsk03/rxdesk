@@ -60,7 +60,8 @@ export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
       if(event.kind==='text'){
         await send({phone:event.phone,to:event.to,text:event.text});
       }else if(event.kind==='interactive'){
-        const reply=parseSelectionReply({type:'interactive',interactive:{type:'list_reply',list_reply:{id:event.interactiveId},button_reply:{id:event.interactiveId}}});
+        const isActionButton=String(event.interactiveId||'').startsWith('rxact:');
+        const reply=parseSelectionReply({type:'interactive',interactive:isActionButton?{type:'button_reply',button_reply:{id:event.interactiveId}}:{type:'list_reply',list_reply:{id:event.interactiveId}}});
         if(!reply) throw new Error('Unsupported interactive selection.');
         const prescription=await prescriptions.findOne({_id:new ObjectId(reply.prescriptionId),source:'whatsapp_test',sourcePhoneNumberId:event.phone,customerPhone:event.to,pharmacyId:{$exists:true},'delivery.status':'sent'});
         const pharmacy=prescription?await pharmacies.findOne({_id:prescription.pharmacyId,slug:event.pharmacySlug,status:'active'}):null;
