@@ -147,6 +147,15 @@ test('queue mode saves a pharmacist-review draft and does not send the AI transc
     }
   }));
 
+test('queue persistence failure returns 502 so Meta can retry and sends no success acknowledgement', () =>
+  run(async ({ post, calls }) => {
+    const response = await post(event('101', '919999999999', 'image', 'retry-message'));
+    assert.equal(response.status, 502);
+    assert.equal(calls.length, 0);
+  }, {
+    savePrescriptionDraft: async () => { throw Error('private database detail'); }
+  }));
+
 test('Vision failure returns a safe reply without exposing provider errors', () =>
   run(async ({ post, calls }) => {
     await post(event('101', '919999999999', 'image'));
