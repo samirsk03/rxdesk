@@ -23,7 +23,7 @@ async function start() {
   const token = e.WHATSAPP_ACCESS_TOKEN;
   const version = e.WHATSAPP_GRAPH_VERSION;
 
-  const savePrescriptionDraft = async ({ pharmacySlug, sourceMessageKey, lines }) => {
+  const savePrescriptionDraft = async ({ pharmacySlug, sourceMessageKey, sourcePhoneNumberId, customerPhone, lines }) => {
     const pharmacy = await pharmacies.findOne({ slug: pharmacySlug, status: 'active' });
     if (!pharmacy) throw new Error('The configured test pharmacy is not registered or active.');
 
@@ -35,6 +35,8 @@ async function start() {
       status: 'pending_review',
       draftLabel: 'WhatsApp test prescription',
       sourceMessageKey,
+      sourcePhoneNumberId,
+      customerPhone,
       lines: safeLines.map(line => ({
         lineId: new ObjectId().toString(),
         rawDraft: [line.name, line.strength, line.form, line.quantity == null ? '' : String(line.quantity) + ' ' + (line.unit || '')]
