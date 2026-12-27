@@ -9,7 +9,7 @@ import { makeSyntheticPrescription, applyLineDecision, publicPrescription } from
 import { matchVerifiedPrescription } from './matching.js';
 import { getDatabase } from './vercel-db.js';
 import { graphSender, parseTenants } from './whatsapp.js';
-import { decryptWhatsAppToken, getWhatsAppConnectionByPhoneNumberId } from './whatsapp-connections.js';
+import { decryptWhatsAppToken, getWhatsAppConnectionByPhoneNumberId, getWhatsAppConnectionByPharmacyId, publicWhatsAppConnection, normalizePhoneNumberId } from './whatsapp-connections.js';
 import { processWhatsAppQueue } from './whatsapp-vercel.js';
 import { buildMedicineSelectionMessage } from './whatsapp-selection.js';
 
@@ -89,6 +89,23 @@ export async function handleApiRequest(request){
     if(method==='POST'&&path==='auth/logout'){
       const token=parseCookies(request.headers.get('cookie')||'').rxdesk_session;if(token)await sessions.deleteOne({tokenHash:hashSessionToken(token)});
       return json(200,{success:true},{'Set-Cookie':clearSessionCookie(secureCookies())});
+    }
+
+    if(method==='GET'&&path==='whatsapp/connections'){
+      const account=await requireAccount();
+      const rows=await getWhatsAppConnectionByPharmacyId(db,account.pharmacy._id);
+      return json(200,{connections:rows.map(publicWhatsAppConnection)});
+    }
+    if(method==='POST'&&path==='whatsapp/connections/disconnect'){
+      const account=await requireAccount(),input=await readJson(request);
+      let phoneNumberId;try{phoneNumberId=normalizePhoneNumberId(input?.phoneNumberId);}catch(error){throw fail(400,error.message);}
+      const result=await db.collection('whatsapp_connections').findOneAndUpdate(
+        {pharmacyId:account.pharmacy._id,phoneNumberId,status:{$in:['connected','needs_reauth']}},
+        {$set:{status:'disconnected',updatedAt:new Date()},$unset:{accessToken:''}},
+        {returnDocument:'after'}
+      );
+      if(!result)throw fail(404,'That WhatsApp number is not connected to this pharmacy.');
+      return json(200,{success:true,connection:publicWhatsAppConnection(result)});
     }
 
     if(path==='inventory'){
