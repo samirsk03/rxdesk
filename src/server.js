@@ -416,6 +416,7 @@ export function createAdminServer({
         }
         const selected = [];
         const seen = new Set();
+        const requestedBySku = new Map();
         for (const choice of input.items) {
           if (!choice || typeof choice.lineId !== 'string' || typeof choice.sku !== 'string' || seen.has(choice.lineId)) {
             throw fail(400, 'The approved medicine selection is invalid.');
@@ -433,7 +434,9 @@ export function createAdminServer({
               item.form.trim().toLowerCase() !== line.form.trim().toLowerCase()) {
             throw fail(409, 'An approved item no longer matches the verified prescription and inventory. Match inventory again.');
           }
-          if (quantity > item.stock) throw fail(409, 'Approved quantity exceeds current stock for ' + item.name + '.');
+          const combinedQuantity = (requestedBySku.get(item.sku) || 0) + quantity;
+          if (combinedQuantity > item.stock) throw fail(409, 'Approved quantity exceeds current stock for ' + item.name + '.');
+          requestedBySku.set(item.sku, combinedQuantity);
           selected.push({
             lineId: line.lineId, sku: item.sku, name: item.name, strength: item.strength,
             form: item.form, quantity, unit: item.unit, pricePaise: item.pricePaise
