@@ -1,5 +1,5 @@
 import { ObjectId } from 'mongodb';
-import { graphMediaDownloader, graphSender, extractMessages, parseTenants, validSignature } from './whatsapp.js';
+import { graphMediaDownloader, graphSender, extractMessages, validSignature } from './whatsapp.js';
 import { extract } from './vision.js';
 import { validateLines } from './core.js';
 import { buildMedicineSelectionMessage, buildQuantitySelectionMessage, buildSelectionActionsMessage, parseSelectionReply } from './whatsapp-selection.js';
@@ -26,7 +26,8 @@ export async function enqueueWhatsAppWebhook(request, db) {
   if(!validSignature(raw,request.headers.get('x-hub-signature-256'),secret))return new Response('Unauthorized',{status:401});
   let payload;
   try{payload=JSON.parse(raw.toString('utf8'));}catch{return new Response('Invalid JSON',{status:400});}
-  const phoneIds=[...new Set((payload.entry||[]).flatMap(entry=>(entry.changes||[]).filter(change=>change.field==='messages').map(change=>change.value?.metadata?.phone_number_id).filter(id=>typeof id==='string'&&/^\\d{5,30}$/.test(id))))];
+  const entries=Array.isArray(payload.entry)?payload.entry:[];
+  const phoneIds=[...new Set(entries.flatMap(entry=>(Array.isArray(entry?.changes)?entry.changes:[]).filter(change=>change.field==='messages').map(change=>change.value?.metadata?.phone_number_id).filter(id=>typeof id==='string'&&/^\\d{5,30}$/.test(id))))];
   const connections=phoneIds.length?await db.collection('whatsapp_connections').find({phoneNumberId:{$in:phoneIds},status:'connected'}).toArray():[];
   const pharmacies=db.collection('pharmacies');
   const tenants=new Map();
