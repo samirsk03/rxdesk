@@ -402,7 +402,8 @@ function renderPrescriptions() {
     const panel = element('article', undefined, 'panel');
     const heading = element('div', undefined, 'panel-heading');
     const title = element('div');
-    title.append(element('p', 'SYNTHETIC TEST · ' + new Date(prescription.createdAt).toLocaleString(), 'eyebrow'));
+    const sourceLabel = prescription.source === 'whatsapp_test' ? 'WHATSAPP TEST · ' : 'SYNTHETIC TEST · ';
+    title.append(element('p', sourceLabel + new Date(prescription.createdAt).toLocaleString(), 'eyebrow'));
     title.append(element('h2', prescription.draftLabel || 'Prescription'));
     heading.append(title, element('span', prescription.status.replaceAll('_',' '), 'stock-badge ' + (prescription.status === 'verified' ? 'available' : 'low')));
     panel.append(heading);
