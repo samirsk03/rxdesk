@@ -1,0 +1,183 @@
+import { ObjectId } from 'mongodb';
+import {
+  clearSessionCookie, createSessionToken, hashPassword, hashSessionToken,
+  makePharmacySlug, parseCookies, SESSION_MAX_AGE_SECONDS, sessionCookie,
+  validateRegistration, verifyPassword
+} from './auth.js';
+import { validateInventory } from './core.js';
+import { makeSyntheticPrescription, applyLineDecision, publicPrescription } from './prescriptions.js';
+import { matchVerifiedPrescription } from './matching.js';
+import { getDatabase } from './vercel-db.js';
+import { graphSender, parseTenants } from './whatsapp.js';
+
+const fail=(status,message)=>Object.assign(new Error(message),{status});
+const json=(status,data,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
+const secureCookies=()=>process.env.NODE_ENV==='production';
+async function readJson(request){
+  const length=Number(request.headers.get('content-length')||0);
+  if(length>7_100_000)throw fail(413,'Request is too large.');
+  if(!(request.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))throw fail(415,'JSON is required.');
+  try{return await request.json();}catch{throw fail(400,'The request contains invalid JSON.');}
+}
+function safeAccount(user,pharmacy){return {user:{id:user._id.toString(),name:user.name,email:user.email,role:user.role},pharmacy:{id:pharmacy._id.toString(),name:pharmacy.name,slug:pharmacy.slug,city:pharmacy.address.city,state:pharmacy.address.state,drugLicenseStatus:pharmacy.drugLicenseStatus}};}
+function originAllowed(request){
+  const origin=request.headers.get('origin');
+  if(!origin)return true;
+  try{return new URL(origin).origin===new URL(request.url).origin;}catch{return false;}
+}
+async function getContext(request){
+  const {db,client}=await getDatabase();
+  const pharmacies=db.collection('pharmacies'),users=db.collection('users'),sessions=db.collection('sessions');
+  async function findAccount(){
+    const token=parseCookies(request.headers.get('cookie')||'').rxdesk_session;
+    if(!token||token.length>256)return null;
+    const session=await sessions.findOne({tokenHash:hashSessionToken(token),expiresAt:{$gt:new Date()}});
+    if(!session)return null;
+    const [user,pharmacy]=await Promise.all([
+      users.findOne({_id:session.userId,status:'active'}),
+      pharmacies.findOne({_id:session.pharmacyId,status:'active'})
+    ]);
+    if(!user||!pharmacy||!user.pharmacyId.equals(pharmacy._id))return null;
+    return {user,pharmacy};
+  }
+  async function requireAccount(){const account=await findAccount();if(!account)throw fail(401,'Your session has expired. Please sign in again.');return account;}
+  async function issueSession(user,pharmacy){
+    const token=createSessionToken(),now=new Date();
+    await sessions.insertOne({tokenHash:hashSessionToken(token),userId:user._id,pharmacyId:pharmacy._id,createdAt:now,expiresAt:new Date(now.getTime()+SESSION_MAX_AGE_SECONDS*1000)});
+    return sessionCookie(token,secureCookies());
+  }
+  return {db,client,pharmacies,users,sessions,findAccount,requireAccount,issueSession};
+}
+
+export async function handleApiRequest(request){
+  try{
+    const url=new URL(request.url),path=url.pathname.replace(/^\/api\/?/,'');
+    const method=request.method;
+    if(method==='GET'&&path==='health'){
+      const {db}=await getDatabase();await db.command({ping:1});return json(200,{status:'ok',database:'connected',runtime:'vercel'});
+    }
+    if(method==='GET'&&path==='config')return json(200,{mode:'mongodb',registrationOpen:true,visionEnabled:Boolean(process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL)});
+    if(['POST','PUT','PATCH','DELETE'].includes(method)&&!originAllowed(request))throw fail(403,'This request origin is not allowed.');
+
+    const ctx=await getContext(request);
+    const {db,client,pharmacies,users,sessions,findAccount,requireAccount,issueSession}=ctx;
+    if(method==='GET'&&path==='auth/me'){
+      const account=await findAccount();return json(200,account?{authenticated:true,...safeAccount(account.user,account.pharmacy)}:{authenticated:false});
+    }
+    if(method==='POST'&&path==='auth/register'){
+      const input=validateRegistration(await readJson(request)),passwordHash=await hashPassword(input.owner.password),now=new Date();
+      const pharmacy={_id:new ObjectId(),slug:makePharmacySlug(input.pharmacy.name),name:input.pharmacy.name,ownerName:input.owner.name,email:input.owner.email,phone:input.owner.phone,address:input.pharmacy.address,drugLicenseNumber:input.pharmacy.drugLicenseNumber,drugLicenseStatus:'unverified',status:'active',createdAt:now,updatedAt:now};
+      const user={_id:new ObjectId(),pharmacyId:pharmacy._id,name:input.owner.name,email:input.owner.email,phone:input.owner.phone,passwordHash,role:'owner',status:'active',createdAt:now,updatedAt:now};
+      const transaction=client.startSession();
+      try{await transaction.withTransaction(async()=>{await pharmacies.insertOne(pharmacy,{session:transaction});await users.insertOne(user,{session:transaction});});}
+      catch(error){if(error.code===11000)throw fail(409,'An account with this email already exists. Sign in or use another email.');throw error;}
+      finally{await transaction.endSession();}
+      const cookie=await issueSession(user,pharmacy);return json(201,{authenticated:true,...safeAccount(user,pharmacy)},{'Set-Cookie':cookie});
+    }
+    if(method==='POST'&&path==='auth/login'){
+      const input=await readJson(request),email=typeof input?.email==='string'?input.email.trim().toLowerCase():'',password=typeof input?.password==='string'?input.password:'';
+      if(!email||!password||email.length>254||password.length>128)throw fail(400,'Enter your email and password.');
+      const user=await users.findOne({email,status:'active'}),matches=user?await verifyPassword(password,user.passwordHash):false;
+      if(!user||!matches)throw fail(401,'Invalid email or password.');
+      const pharmacy=await pharmacies.findOne({_id:user.pharmacyId,status:'active'});if(!pharmacy)throw fail(403,'This pharmacy account is not active.');
+      const cookie=await issueSession(user,pharmacy);return json(200,{authenticated:true,...safeAccount(user,pharmacy)},{'Set-Cookie':cookie});
+    }
+    if(method==='POST'&&path==='auth/logout'){
+      const token=parseCookies(request.headers.get('cookie')||'').rxdesk_session;if(token)await sessions.deleteOne({tokenHash:hashSessionToken(token)});
+      return json(200,{success:true},{'Set-Cookie':clearSessionCookie(secureCookies())});
+    }
+
+    if(path==='inventory'){
+      const account=await requireAccount(),inventory=db.collection('inventory');
+      if(method==='GET'){
+        const items=await inventory.find({pharmacyId:account.pharmacy._id},{projection:{_id:0,pharmacyId:0}}).sort({name:1,sku:1}).toArray();
+        return json(200,{items});
+      }
+      if(method==='PUT'){
+        const input=await readJson(request);let items;try{items=validateInventory(input.items);}catch(error){throw fail(400,error.message);}
+        const transaction=client.startSession();
+        try{await transaction.withTransaction(async()=>{
+          if(items.length){
+            const now=new Date();
+            await inventory.bulkWrite(items.map(item=>({updateOne:{filter:{pharmacyId:account.pharmacy._id,sku:item.sku},update:{$set:{...item,updatedAt:now},$setOnInsert:{pharmacyId:account.pharmacy._id,createdAt:now}},upsert:true}})),{ordered:true,session:transaction});
+            await inventory.deleteMany({pharmacyId:account.pharmacy._id,sku:{$nin:items.map(item=>item.sku)}},{session:transaction});
+          }else await inventory.deleteMany({pharmacyId:account.pharmacy._id},{session:transaction});
+        });}finally{await transaction.endSession();}
+        return json(200,{items});
+      }
+    }
+
+    if(path==='prescriptions'){
+      const account=await requireAccount(),prescriptions=db.collection('prescriptions');
+      if(method==='GET'){
+        const records=await prescriptions.find({pharmacyId:account.pharmacy._id},{projection:{audit:0,pharmacyId:0,createdBy:0,customerPhone:0,sourcePhoneNumberId:0}}).sort({createdAt:-1}).limit(100).toArray();
+        return json(200,{prescriptions:records.map(publicPrescription)});
+      }
+    }
+    if(method==='POST'&&path==='prescriptions/demo'){
+      const account=await requireAccount(),input=await readJson(request);
+      if(input?.source!=='synthetic_test')throw fail(400,'Only synthetic test prescriptions can be created in this development build.');
+      const record=makeSyntheticPrescription(account.pharmacy._id,account.user._id),result=await db.collection('prescriptions').insertOne(record);record._id=result.insertedId;
+      return json(201,{prescription:publicPrescription(record)});
+    }
+    const matchPath=path.match(/^prescriptions\/([a-f0-9]{24})\/match-inventory$/i);
+    if(method==='POST'&&matchPath){
+      const account=await requireAccount(),prescription=await db.collection('prescriptions').findOne({_id:new ObjectId(matchPath[1]),pharmacyId:account.pharmacy._id});
+      if(!prescription)throw fail(404,'Prescription not found.');
+      if(prescription.status!=='verified'||!Array.isArray(prescription.lines)||!prescription.lines.length||prescription.lines.some(line=>line.status!=='verified'))throw fail(409,'Verify every prescription line before matching inventory.');
+      const items=await db.collection('inventory').find({pharmacyId:account.pharmacy._id},{projection:{_id:0,pharmacyId:0}}).toArray();
+      return json(200,{matching:matchVerifiedPrescription(prescription,items)});
+    }
+    const approvePath=path.match(/^prescriptions\/([a-f0-9]{24})\/approve-send$/i);
+    if(method==='POST'&&approvePath){
+      const account=await requireAccount(),prescriptions=db.collection('prescriptions'),inventory=db.collection('inventory');
+      const prescription=await prescriptions.findOne({_id:new ObjectId(approvePath[1]),pharmacyId:account.pharmacy._id});
+      if(!prescription)throw fail(404,'Prescription not found.');
+      if(prescription.source!=='whatsapp_test')throw fail(403,'Only allowlisted WhatsApp test prescriptions can be sent in this build.');
+      if(prescription.status!=='verified'||!prescription.lines?.length||prescription.lines.some(line=>line.status!=='verified'))throw fail(409,'Verify every prescription line before approval.');
+      if(prescription.delivery?.status)throw fail(409,'A send attempt already exists. Refresh the queue.');
+      if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw fail(503,'WhatsApp test sending is disabled for this deployment.');
+      let tenants;try{tenants=parseTenants(process.env.WHATSAPP_TENANTS_JSON);}catch{throw fail(503,'WhatsApp test routing is not configured.');}
+      const sender=process.env.WHATSAPP_ACCESS_TOKEN&&process.env.WHATSAPP_GRAPH_VERSION?graphSender({token:process.env.WHATSAPP_ACCESS_TOKEN,version:process.env.WHATSAPP_GRAPH_VERSION}):null;
+      const tenant=tenants.get(prescription.sourcePhoneNumberId);
+      if(!sender||!tenant||tenant.slug!==account.pharmacy.slug||!tenant.testRecipients.has(prescription.customerPhone))throw fail(403,'The original customer is not an allowlisted test recipient for this pharmacy.');
+      const input=await readJson(request);
+      if(!Array.isArray(input?.items)||input.items.length<1||input.items.length>prescription.lines.length)throw fail(400,'Select at least one verified medicine.');
+      const selected=[],seen=new Set(),requested=new Map();
+      for(const choice of input.items){
+        if(!choice||typeof choice.lineId!=='string'||typeof choice.sku!=='string'||seen.has(choice.lineId))throw fail(400,'The approved medicine selection is invalid.');
+        seen.add(choice.lineId);const line=prescription.lines.find(x=>x.lineId===choice.lineId&&x.status==='verified');if(!line)throw fail(400,'Only verified prescription lines can be approved.');
+        const quantity=Number(choice.quantity);if(!Number.isSafeInteger(quantity)||quantity<1||quantity>10000)throw fail(400,'Each approved quantity must be a whole number from 1 to 10,000.');
+        const item=await inventory.findOne({pharmacyId:account.pharmacy._id,sku:choice.sku});
+        if(!item||item.name.trim().toLowerCase()!==line.medicineName.trim().toLowerCase()||item.strength.trim().toLowerCase()!==line.strength.trim().toLowerCase()||item.form.trim().toLowerCase()!==line.form.trim().toLowerCase())throw fail(409,'An approved item no longer matches the verified prescription and inventory. Match inventory again.');
+        const combined=(requested.get(item.sku)||0)+quantity;if(combined>item.stock)throw fail(409,'Approved quantity exceeds current stock for '+item.name+'.');requested.set(item.sku,combined);
+        selected.push({lineId:line.lineId,sku:item.sku,name:item.name,strength:item.strength,form:item.form,quantity,unit:item.unit,pricePaise:item.pricePaise});
+      }
+      const total=selected.reduce((sum,item)=>sum+item.quantity*item.pricePaise,0);if(!Number.isSafeInteger(total))throw fail(400,'The approved total is too large.');
+      const money=n=>'₹'+(n/100).toFixed(2),message=['Pharmacist-reviewed medicine list from '+account.pharmacy.name+':','',...selected.map((item,i)=>(i+1)+'. '+item.name+' '+item.strength+' ('+item.form+')\\n   Qty: '+item.quantity+' '+item.unit+' × '+money(item.pricePaise)+' = '+money(item.quantity*item.pricePaise)),'','Total: '+money(total),'','This is a pharmacist-approved availability and price list, not an order. Reply to the pharmacy to confirm.'].join('\\n');
+      const now=new Date(),claimed=await prescriptions.findOneAndUpdate({_id:prescription._id,pharmacyId:account.pharmacy._id,status:'verified','delivery.status':{$exists:false}},{$set:{delivery:{status:'sending',approvedItems:selected,totalPaise:total,approvedBy:account.user._id,approvedAt:now,message},updatedAt:now},$push:{audit:{action:'whatsapp_test_list_approved',userId:account.user._id,at:now}}},{returnDocument:'after'});
+      if(!claimed)throw fail(409,'This prescription has already been approved or changed. Refresh the queue.');
+      try{await sender({phone:prescription.sourcePhoneNumberId,to:prescription.customerPhone,text:message});}
+      catch{await prescriptions.updateOne({_id:prescription._id,pharmacyId:account.pharmacy._id,'delivery.status':'sending'},{$set:{'delivery.status':'send_failed','delivery.failedAt':new Date()}});throw fail(502,'WhatsApp send could not be confirmed. Check the test chat before taking further action.');}
+      await prescriptions.updateOne({_id:prescription._id,pharmacyId:account.pharmacy._id,'delivery.status':'sending'},{$set:{'delivery.status':'sent','delivery.sentAt':new Date()}});
+      return json(200,{success:true,deliveryStatus:'sent'});
+    }
+    const linePath=path.match(/^prescriptions\/([a-f0-9]{24})\/lines\/([a-f0-9]{24})$/i);
+    if(method==='PATCH'&&linePath){
+      const account=await requireAccount(),prescriptions=db.collection('prescriptions'),id=new ObjectId(linePath[1]);
+      const input=await readJson(request),current=await prescriptions.findOne({_id:id,pharmacyId:account.pharmacy._id});
+      if(!current)throw fail(404,'Prescription not found.');
+      if(current.status!=='pending_review')throw fail(409,'This prescription is no longer awaiting review.');
+      let update;try{update=applyLineDecision(current,linePath[2],input?.decision,input?.line,account.user._id);}catch(error){throw fail(400,error.message);}
+      const saved=await prescriptions.findOneAndUpdate({_id:id,pharmacyId:account.pharmacy._id,status:'pending_review',updatedAt:current.updatedAt},{$set:update},{returnDocument:'after'});
+      if(!saved)throw fail(409,'The prescription changed. Refresh and try again.');
+      return json(200,{prescription:publicPrescription(saved)});
+    }
+    throw fail(404,'Not found.');
+  }catch(error){
+    if(error?.status)return json(error.status,{error:error.message});
+    if(error?.code===11000)return json(409,{error:'That record already exists.'});
+    console.error('RxDesk Vercel API request failed',{errorName:typeof error?.name==='string'?error.name:'Error',errorCode:typeof error?.code==='string'||typeof error?.code==='number'?error.code:undefined});
+    return json(500,{error:'The request could not be completed. Please try again.'});
+  }
+}
