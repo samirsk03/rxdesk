@@ -127,12 +127,22 @@ test('approval rejects recipients not on the pharmacy test allowlist', async () 
   assert.equal(context.sent.length, 0);
 });
 
-test('approval rejects synthetic-only prescriptions and unverified lines', async () => {
+test('approval rejects synthetic-only prescriptions', async () => {
   const context = setup();
   context.prescription.source = 'synthetic_test';
   const result = await request(context, {
     items: [{ lineId: context.lineId, sku: context.item.sku, quantity: 1 }]
   });
   assert.equal(result.status, 403);
+  assert.equal(context.sent.length, 0);
+});
+
+test('approval rejects unverified prescription lines', async () => {
+  const context = setup();
+  context.prescription.lines[0].status = 'pending';
+  const result = await request(context, {
+    items: [{ lineId: context.lineId, sku: context.item.sku, quantity: 1 }]
+  });
+  assert.equal(result.status, 409);
   assert.equal(context.sent.length, 0);
 });
