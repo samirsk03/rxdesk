@@ -16,6 +16,7 @@ export function verifyWhatsAppWebhook(url, expectedToken) {
 }
 
 export async function enqueueWhatsAppWebhook(request, db) {
+  if(!(request.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))return new Response('JSON required',{status:415});
   const secret=process.env.META_APP_SECRET;
   if(!secret) return new Response('Webhook is not configured.',{status:503});
   const raw=Buffer.from(await request.arrayBuffer());
