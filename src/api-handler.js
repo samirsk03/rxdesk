@@ -110,6 +110,18 @@ export async function handleApiRequest(request){
       }
     }
 
+    if(method==='GET'&&path==='whatsapp/selections'){
+      const account=await requireAccount();
+      const rows=await db.collection('whatsapp_selections').find({pharmacyId:account.pharmacy._id,status:'pending_pharmacist_review'}).sort({submittedAt:-1}).limit(100).toArray();
+      return json(200,{selections:rows.map(row=>({
+        id:row._id,
+        prescriptionId:row.prescriptionId.toString(),
+        customer:'••••'+String(row.customerPhone||'').slice(-4),
+        items:(row.items||[]).map(item=>({name:item.name,strength:item.strength,form:item.form,quantity:item.quantity,unit:item.unit,pricePaise:item.pricePaise,sku:item.sku})),
+        submittedAt:row.submittedAt,
+        status:row.status
+      }))});
+    }
     if(path==='prescriptions'){
       const account=await requireAccount(),prescriptions=db.collection('prescriptions');
       if(method==='GET'){
