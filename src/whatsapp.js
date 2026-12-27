@@ -91,9 +91,9 @@ export function extractMessages(payload, tenants) {
       if (!tenant) continue;
       for (const message of Array.isArray(value.messages) ? value.messages : []) {
         if (typeof message?.id !== 'string' || !message.id || message.id.length > 512 ||
-          typeof message.from !== 'string' || !tenant.testRecipients.has(message.from)) continue;
+          typeof message.from !== 'string' || (tenant.testRecipients && !tenant.testRecipients.has(message.from))) continue;
 
-        const base = { key: phone + ':' + message.id, phone, to: message.from, pharmacySlug: tenant.slug };
+        const base = { key: phone + ':' + message.id, phone, to: message.from, pharmacySlug: tenant.slug, ...(tenant.pharmacyId ? { pharmacyId: tenant.pharmacyId } : {}) };
         if (message.type === 'image') {
           found.push({
             ...base,

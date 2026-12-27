@@ -1,8 +1,9 @@
 import { ObjectId } from 'mongodb';
-import { graphMediaDownloader, graphSender, extractMessages, parseTenants, validSignature } from './whatsapp.js';
+import { graphMediaDownloader, graphSender, extractMessages, validSignature } from './whatsapp.js';
 import { extract } from './vision.js';
 import { validateLines } from './core.js';
 import { buildMedicineSelectionMessage, buildQuantitySelectionMessage, buildSelectionActionsMessage, parseSelectionReply } from './whatsapp-selection.js';
+import { decryptWhatsAppToken, getWhatsAppConnectionByPhoneNumberId } from './whatsapp-connections.js';
 
 const safeTokenEqual=(a,b)=>{
   const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));
@@ -25,15 +26,22 @@ export async function enqueueWhatsAppWebhook(request, db) {
   if(!validSignature(raw,request.headers.get('x-hub-signature-256'),secret))return new Response('Unauthorized',{status:401});
   let payload;
   try{payload=JSON.parse(raw.toString('utf8'));}catch{return new Response('Invalid JSON',{status:400});}
-  let tenants;
-  try{tenants=parseTenants(process.env.WHATSAPP_TENANTS_JSON);}catch{return new Response('Webhook tenant routing is not configured.',{status:503});}
+  const entries=Array.isArray(payload.entry)?payload.entry:[];
+  const phoneIds=[...new Set(entries.flatMap(entry=>(Array.isArray(entry?.changes)?entry.changes:[]).filter(change=>change.field==='messages').map(change=>change.value?.metadata?.phone_number_id).filter(id=>typeof id==='string'&&/^\d{5,30}$/.test(id))))];
+  const connections=phoneIds.length?await db.collection('whatsapp_connections').find({phoneNumberId:{$in:phoneIds},status:'connected'}).toArray():[];
+  const pharmacies=db.collection('pharmacies');
+  const tenants=new Map();
+  for(const connection of connections){
+    const pharmacy=await pharmacies.findOne({_id:connection.pharmacyId,status:'active'});
+    if(pharmacy)tenants.set(connection.phoneNumberId,{slug:pharmacy.slug,name:pharmacy.name,pharmacyId:pharmacy._id});
+  }
   const messages=extractMessages(payload,tenants),events=db.collection('whatsapp_events');
   for(const message of messages){
     const now=new Date();
     try{
       await events.updateOne({messageKey:message.key},{$setOnInsert:{
         messageKey:message.key,kind:message.kind,phone:message.phone,to:message.to,
-        pharmacySlug:message.pharmacySlug,image:message.image||null,text:message.text||null,interactiveId:message.interactiveId||null,
+        pharmacySlug:message.pharmacySlug,pharmacyId:message.pharmacyId||null,image:message.image||null,text:message.text||null,interactiveId:message.interactiveId||null,
         status:'pending',attempts:0,createdAt:now,updatedAt:now
       }},{upsert:true});
     }catch(error){if(error?.code!==11000)throw error;}
@@ -44,9 +52,8 @@ export async function enqueueWhatsAppWebhook(request, db) {
 export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
   if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw new Error('WhatsApp queue processing is restricted to Preview test deployments.');
   const events=db.collection('whatsapp_events'),pharmacies=db.collection('pharmacies'),prescriptions=db.collection('prescriptions'),inventory=db.collection('inventory');
-  const token=process.env.WHATSAPP_ACCESS_TOKEN,version=process.env.WHATSAPP_GRAPH_VERSION;
-  const send=graphSender({token,version}),download=graphMediaDownloader({token,version});
-  const tenants=parseTenants(process.env.WHATSAPP_TENANTS_JSON);
+  const version=process.env.WHATSAPP_GRAPH_VERSION;
+  if(!/^v\d+\.\d+$/.test(version||''))throw new Error('WhatsApp Graph API version is not configured.');
   const results=[];
   for(let i=0;i<limit;i++){
     const now=new Date();
@@ -57,6 +64,10 @@ export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
     );
     if(!event)break;
     try{
+      const connection=await getWhatsAppConnectionByPhoneNumberId(db,event.phone);
+      if(!connection||!event.pharmacyId||!connection.pharmacyId.equals(event.pharmacyId))throw new Error('No active WhatsApp connection belongs to this pharmacy.');
+      const token=decryptWhatsAppToken(connection.accessToken);
+      const send=graphSender({token,version}),download=graphMediaDownloader({token,version});
       if(event.kind==='text'){
         await send({phone:event.phone,to:event.to,text:event.text});
       }else if(event.kind==='interactive'){
@@ -105,7 +116,7 @@ export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
       }else if(event.kind==='image'){
         if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw new Error('WhatsApp image processing is restricted to Preview test deployments.');
         const imageData=await download(event.image),lines=validateLines(await extract(imageData));
-        const pharmacy=await pharmacies.findOne({slug:event.pharmacySlug,status:'active'});
+        const pharmacy=await pharmacies.findOne({_id:event.pharmacyId,slug:event.pharmacySlug,status:'active'});
         if(!pharmacy)throw new Error('Configured test pharmacy is not registered or active.');
         const now=new Date(),record={
           pharmacyId:pharmacy._id,source:'whatsapp_test',status:'pending_review',
