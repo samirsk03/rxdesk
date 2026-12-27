@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/vercel-nextjs-fullstack
+      - feature/meta-embedded-signup
   pull_request:
     branches:
       - main
