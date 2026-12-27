@@ -405,12 +405,12 @@ function renderPrescriptions() {
     const sourceLabel = prescription.source === 'whatsapp_test' ? 'WHATSAPP TEST · ' : 'SYNTHETIC TEST · ';
     title.append(element('p', sourceLabel + new Date(prescription.createdAt).toLocaleString(), 'eyebrow'));
     title.append(element('h2', prescription.draftLabel || 'Prescription'));
-    heading.append(title, element('span', prescription.status.replaceAll('_',' '), 'stock-badge ' + (prescription.status === 'verified' ? 'available' : 'low')));
+    const statusText = prescription.deliveryStatus === 'sent' ? 'sent to customer' : prescription.status.replaceAll('_',' ');
+    heading.append(title, element('span', statusText, 'stock-badge ' + (prescription.deliveryStatus === 'sent' || prescription.status === 'verified' ? 'available' : 'low')));
     panel.append(heading);
     prescription.lines.forEach(line => {
       const card = element('div', undefined, 'prescription-line');
-      const raw = element('p', 'AI draft: ' + (line.rawDraft || 'Not provided'), 'helper-text');
-      card.append(raw);
+      card.append(element('p', 'AI draft: ' + (line.rawDraft || 'Not provided'), 'helper-text'));
       const fields = element('div', undefined, 'form-grid');
       const makeField = (label, value, key) => {
         const wrap = element('label', label, 'form-label');
@@ -436,6 +436,9 @@ function renderPrescriptions() {
       card.append(actions); panel.append(card);
     });
     if (
+      prescription.source === 'whatsapp_test' &&
+      prescription.deliveryStatus !== 'sent' &&
+      !prescription.deliveryStatus &&
       prescription.status === 'verified' &&
       prescription.lines.length > 0 &&
       prescription.lines.every(line => line.status === 'verified')
@@ -444,14 +447,15 @@ function renderPrescriptions() {
       const matchButton = element('button', 'Match Inventory', 'button button-primary');
       matchButton.type = 'button';
       matchButton.dataset.matchButton = 'true';
-      matchButton.addEventListener('click', () =>
-        matchPrescriptionInventory(prescription.id, panel)
-      );
+      matchButton.addEventListener('click', () => matchPrescriptionInventory(prescription.id, panel));
       const resultsBox = element('div');
       resultsBox.dataset.matchResults = 'true';
       resultsBox.hidden = true;
       panel.append(actions, resultsBox);
       actions.append(matchButton);
+    }
+    if (prescription.deliveryStatus === 'sent') {
+      panel.append(element('p', 'The approved test list was sent to the original allowlisted WhatsApp recipient. No order or stock deduction was created.', 'helper-text'));
     }
     list.append(panel);
   });
@@ -464,46 +468,73 @@ async function matchPrescriptionInventory(prescriptionId, panel) {
   button.textContent = 'Matching...';
   resultsBox.replaceChildren();
   resultsBox.hidden = true;
-
   try {
-    const result = await api(
-      '/api/prescriptions/' + prescriptionId + '/match-inventory',
-      'POST'
-    );
+    const result = await api('/api/prescriptions/' + prescriptionId + '/match-inventory', 'POST');
     resultsBox.hidden = false;
-    resultsBox.append(element('h3', 'Preliminary inventory matches'));
-
+    resultsBox.append(element('h3', 'Review exact inventory matches'));
     result.matching.lines.forEach(line => {
       const card = element('div', undefined, 'prescription-line');
       card.append(element('strong', line.medicineName || 'Medicine'));
-
       if (line.status === 'exact_match_needs_quantity_review') {
         card.append(
           element('p', 'Exact match · SKU: ' + line.sku),
-          element('p', 'Stock: ' + line.stock + ' ' + line.sellingUnit),
-          element('p', 'Price per ' + line.sellingUnit + ': ' + money(line.pricePaise)),
-          element('p', line.reason, 'helper-text')
+          element('p', 'Available stock: ' + line.stock + ' ' + line.sellingUnit),
+          element('p', 'Current price per ' + line.sellingUnit + ': ' + money(line.pricePaise))
         );
+        const includeLabel = element('label', 'Include in customer list', 'form-label');
+        const include = element('input'); include.type = 'checkbox'; include.checked = true;
+        include.dataset.approveLine = line.lineId; include.dataset.sku = line.sku;
+        includeLabel.append(include);
+        const quantityLabel = element('label', 'Approved quantity', 'form-label');
+        const quantity = element('input'); quantity.type = 'number'; quantity.min = '1';
+        quantity.max = String(line.stock); quantity.step = '1'; quantity.value = '1';
+        quantity.dataset.approveQuantity = line.lineId;
+        quantityLabel.append(quantity);
+        card.append(includeLabel, quantityLabel);
       } else {
-        card.append(
-          element('p', line.status.replaceAll('_', ' '), 'stock-badge low'),
-          element('p', line.reason, 'helper-text')
-        );
+        card.append(element('p', line.status.replaceAll('_', ' '), 'stock-badge low'));
+        card.append(element('p', line.reason, 'helper-text'));
       }
       resultsBox.append(card);
     });
-
-    resultsBox.append(element(
-      'p',
-      'Preliminary only. Confirm selling quantity and availability manually. No stock reserved; payment disabled.',
-      'helper-text'
-    ));
-    notify('Inventory matching completed. Pharmacist review is still required.');
+    const exact = result.matching.lines.some(line => line.status === 'exact_match_needs_quantity_review');
+    if (exact) {
+      resultsBox.append(element('p', 'Only exact matches can be sent. Review every selected quantity. The server rechecks pharmacy inventory, stock and current price before sending. This is a list only—not an order; stock is not deducted.', 'helper-text'));
+      const approve = element('button', 'Approve & send list to WhatsApp', 'button button-primary');
+      approve.type = 'button';
+      approve.addEventListener('click', () => approvePrescriptionList(prescriptionId, resultsBox));
+      resultsBox.append(approve);
+    } else {
+      resultsBox.append(element('p', 'No exact inventory matches are available to send. No substitutions are suggested.', 'helper-text'));
+    }
+    notify('Inventory matches loaded. Select the items and quantities you have reviewed.');
   } catch (error) {
     notify(error.message, true);
   } finally {
     button.disabled = false;
     button.textContent = 'Match Inventory';
+  }
+}
+
+async function approvePrescriptionList(prescriptionId, resultsBox) {
+  const selected = [...resultsBox.querySelectorAll('[data-approve-line]:checked')];
+  const items = selected.map(input => ({
+    lineId: input.dataset.approveLine,
+    sku: input.dataset.sku,
+    quantity: resultsBox.querySelector('[data-approve-quantity="' + input.dataset.approveLine + '"]').value
+  }));
+  if (!items.length) return notify('Select at least one exact-match medicine.', true);
+  const button = [...resultsBox.querySelectorAll('button')].find(item => item.textContent.includes('Approve'));
+  button.disabled = true;
+  button.textContent = 'Sending approved list…';
+  try {
+    await api('/api/prescriptions/' + prescriptionId + '/approve-send', 'POST', {items});
+    await refreshPrescriptions();
+    notify('Pharmacist-approved list sent to the original test customer on WhatsApp.');
+  } catch (error) {
+    notify(error.message, true);
+    button.disabled = false;
+    button.textContent = 'Approve & send list to WhatsApp';
   }
 }
 
