@@ -17,6 +17,7 @@ import {
 import { connectDatabase } from './database.js';
 import { validateInventory } from './core.js';
 import { makeSyntheticPrescription, applyLineDecision, publicPrescription } from './prescriptions.js';
+import { matchVerifiedPrescription } from './matching.js';
 
 const MAX_BODY_BYTES = 7_100_000;
 const staticFiles = {
@@ -349,6 +350,39 @@ export function createAdminServer({
         const result = await prescriptions.insertOne(record);
         record._id = result.insertedId;
         return send(res, 201, { prescription: publicPrescription(record) });
+      }
+
+      const inventoryMatchRequest = path.match(
+        /^\/api\/prescriptions\/([a-f0-9]{24})\/match-inventory$/i
+      );
+
+      if (req.method === 'POST' && inventoryMatchRequest) {
+        const account = await requireAccount(req);
+        const [, prescriptionId] = inventoryMatchRequest;
+
+        const prescription = await prescriptions.findOne({
+          _id: new ObjectId(prescriptionId),
+          pharmacyId: account.pharmacy._id
+        });
+
+        if (!prescription) throw fail(404, 'Prescription not found.');
+
+        if (
+          prescription.status !== 'verified' ||
+          !Array.isArray(prescription.lines) ||
+          prescription.lines.length === 0 ||
+          prescription.lines.some(line => line.status !== 'verified')
+        ) {
+          throw fail(409, 'Verify every prescription line before matching inventory.');
+        }
+
+        const items = await inventory.find(
+          { pharmacyId: account.pharmacy._id },
+          { projection: { _id: 0, pharmacyId: 0 } }
+        ).toArray();
+
+        const matching = matchVerifiedPrescription(prescription, items);
+        return send(res, 200, { matching });
       }
 
       const prescriptionMatch = path.match(/^\/api\/prescriptions\/([a-f0-9]{24})\/lines\/([a-f0-9]{24})$/i);
