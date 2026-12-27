@@ -8,6 +8,7 @@ on:
     branches:
       - main
       - feature/whatsapp-pharmacist-approval
+      - feature/whatsapp-tenant-connections
 
 jobs:
   verify:
