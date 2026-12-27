@@ -309,6 +309,8 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
               await savePrescriptionDraft({
                 pharmacySlug: message.pharmacySlug,
                 sourceMessageKey: message.key,
+                sourcePhoneNumberId: message.phone,
+                customerPhone: message.to,
                 lines: medicines
               });
               reply = 'Your test prescription was received and added to the pharmacist review queue. A pharmacist must verify every line. No quote or order has been created. Synthetic test data only.';
