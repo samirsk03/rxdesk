@@ -97,7 +97,7 @@ export async function handleApiRequest(request){
       const account=await requireAccount();
       if(!process.env.META_APP_ID||!process.env.META_EMBEDDED_SIGNUP_CONFIG_ID||
          !process.env.META_APP_SECRET||!process.env.WHATSAPP_TOKEN_ENCRYPTION_KEY||
-         !/^v\\d+\\.\\d+$/.test(process.env.WHATSAPP_GRAPH_VERSION||'')) {
+         !/^v[0-9]+[.][0-9]+$/.test(process.env.WHATSAPP_GRAPH_VERSION||'')) {
         throw fail(503,'Meta Embedded Signup is not configured for this Preview deployment.');
       }
       const {state,stateHash}=createSignupState(),now=new Date();
@@ -112,7 +112,7 @@ export async function handleApiRequest(request){
       if(typeof input?.state!=='string'||input.state.length<32||input.state.length>200)throw fail(400,'Signup state is invalid.');
       if(typeof input?.code!=='string'||input.code.length<10||input.code.length>4096)throw fail(400,'Meta authorization code is missing.');
       let signupDetails;try{signupDetails=normalizeEmbeddedSignupResult(input.signupResult);}catch(error){throw fail(400,error.message);}
-      if(!signupDetails.coexistence&&!/^\\d{6}$/.test(input.pin||''))throw fail(400,'Enter a six-digit WhatsApp registration PIN.');
+      if(!signupDetails.coexistence&&!/^[0-9]{6}$/.test(input.pin||''))throw fail(400,'Enter a six-digit WhatsApp registration PIN.');
       const stateHash=createHash('sha256').update(input.state).digest('hex');
       const state=await db.collection('whatsapp_signup_states').findOneAndDelete({
         stateHash,pharmacyId:account.pharmacy._id,expiresAt:{$gt:new Date()}
