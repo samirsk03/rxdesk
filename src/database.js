@@ -26,6 +26,7 @@ export async function connectDatabase(uri, databaseName = 'rxdesk') {
       db.collection('inventory').createIndex({ pharmacyId: 1, name: 1 }),
       db.collection('prescriptions').createIndex({ pharmacyId: 1, createdAt: -1 }),
       db.collection('prescriptions').createIndex({ pharmacyId: 1, status: 1, createdAt: -1 }),
+      db.collection('prescriptions').createIndex({ sourceMessageKey: 1 }, { unique: true, sparse: true }),
       db.collection('sessions').createIndex({ tokenHash: 1 }, { unique: true }),
       db.collection('sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })
     ]);
