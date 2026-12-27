@@ -105,7 +105,7 @@ export async function handleApiRequest(request){
         stateHash,pharmacyId:account.pharmacy._id,createdAt:now,
         expiresAt:new Date(now.getTime()+10*60*1000)
       });
-      return json(200,{state,appId:process.env.META_APP_ID,configId:process.env.META_EMBEDDED_SIGNUP_CONFIG_ID});
+      return json(200,{state,appId:process.env.META_APP_ID,configId:process.env.META_EMBEDDED_SIGNUP_CONFIG_ID,graphVersion:process.env.WHATSAPP_GRAPH_VERSION});
     }
     if(method==='POST'&&path==='whatsapp/embedded-signup/complete'){
       const account=await requireAccount(),input=await readJson(request);
