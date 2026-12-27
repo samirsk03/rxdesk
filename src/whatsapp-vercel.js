@@ -27,7 +27,7 @@ export async function enqueueWhatsAppWebhook(request, db) {
   let payload;
   try{payload=JSON.parse(raw.toString('utf8'));}catch{return new Response('Invalid JSON',{status:400});}
   const entries=Array.isArray(payload.entry)?payload.entry:[];
-  const phoneIds=[...new Set(entries.flatMap(entry=>(Array.isArray(entry?.changes)?entry.changes:[]).filter(change=>change.field==='messages').map(change=>change.value?.metadata?.phone_number_id).filter(id=>typeof id==='string'&&/^\\d{5,30}$/.test(id))))];
+  const phoneIds=[...new Set(entries.flatMap(entry=>(Array.isArray(entry?.changes)?entry.changes:[]).filter(change=>change.field==='messages').map(change=>change.value?.metadata?.phone_number_id).filter(id=>typeof id==='string'&&/^\d{5,30}$/.test(id))))];
   const connections=phoneIds.length?await db.collection('whatsapp_connections').find({phoneNumberId:{$in:phoneIds},status:'connected'}).toArray():[];
   const pharmacies=db.collection('pharmacies');
   const tenants=new Map();
@@ -53,7 +53,7 @@ export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
   if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw new Error('WhatsApp queue processing is restricted to Preview test deployments.');
   const events=db.collection('whatsapp_events'),pharmacies=db.collection('pharmacies'),prescriptions=db.collection('prescriptions'),inventory=db.collection('inventory');
   const version=process.env.WHATSAPP_GRAPH_VERSION;
-  if(!/^v\\d+\\.\\d+$/.test(version||''))throw new Error('WhatsApp Graph API version is not configured.');
+  if(!/^v\d+\.\d+$/.test(version||''))throw new Error('WhatsApp Graph API version is not configured.');
   const results=[];
   for(let i=0;i<limit;i++){
     const now=new Date();
