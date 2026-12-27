@@ -122,6 +122,39 @@ export async function handleApiRequest(request){
         status:row.status
       }))});
     }
+    const selectionReviewPath=path.match(/^whatsapp\/selections\/(.+)\/review$/);
+    if(method==='POST'&&selectionReviewPath){
+      const account=await requireAccount(),selectionKey=selectionReviewPath[1];
+      if(selectionKey.length>200)throw fail(400,'Invalid selection reference.');
+      const input=await readJson(request),decision=input?.decision;
+      if(!['approve','reject'].includes(decision))throw fail(400,'Choose approve or reject.');
+      if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw fail(503,'WhatsApp test replies are disabled for this deployment.');
+      const selections=db.collection('whatsapp_selections');
+      const selection=await selections.findOne({_id:selectionKey,pharmacyId:account.pharmacy._id,status:'pending_pharmacist_review'});
+      if(!selection)throw fail(404,'Pending customer selection not found.');
+      const prescription=await db.collection('prescriptions').findOne({_id:selection.prescriptionId,pharmacyId:account.pharmacy._id,source:'whatsapp_test'});
+      if(!prescription)throw fail(409,'The source prescription is no longer available.');
+      if(decision==='approve'){
+        for(const chosen of selection.items||[]){
+          const current=await db.collection('inventory').findOne({pharmacyId:account.pharmacy._id,sku:chosen.sku});
+          if(!current||current.name!==chosen.name||current.strength!==chosen.strength||current.form!==chosen.form||current.pricePaise!==chosen.pricePaise||current.stock<chosen.quantity)throw fail(409,'Inventory or price changed. Do not approve; send an updated list instead.');
+        }
+      }
+      let tenants;try{tenants=parseTenants(process.env.WHATSAPP_TENANTS_JSON);}catch{throw fail(503,'WhatsApp test routing is not configured.');}
+      const tenant=tenants.get(selection.phoneNumberId);
+      if(!tenant||tenant.slug!==account.pharmacy.slug||!tenant.testRecipients.has(selection.customerPhone))throw fail(403,'This customer is not an allowlisted test recipient for this pharmacy.');
+      const sender=process.env.WHATSAPP_ACCESS_TOKEN&&process.env.WHATSAPP_GRAPH_VERSION?graphSender({token:process.env.WHATSAPP_ACCESS_TOKEN,version:process.env.WHATSAPP_GRAPH_VERSION}):null;
+      if(!sender)throw fail(503,'WhatsApp test sending is not configured.');
+      const now=new Date(),status=decision==='approve'?'pharmacist_approved':'rejected';
+      const claimed=await selections.findOneAndUpdate({_id:selectionKey,pharmacyId:account.pharmacy._id,status:'pending_pharmacist_review'},{$set:{status,reviewedBy:account.user._id,reviewedAt:now,updatedAt:now}},{returnDocument:'after'});
+      if(!claimed)throw fail(409,'This selection has already been reviewed.');
+      const message=decision==='approve'
+        ? 'The pharmacist has reviewed your requested medicines. The selection is approved for the next step, but this is not an order confirmation. No stock has been reserved and no payment has been taken. Please contact the pharmacy to complete your request.'
+        : 'The pharmacist could not approve this medicine selection. Please contact the pharmacy for assistance. No order was created.';
+      try{await sender({phone:selection.phoneNumberId,to:selection.customerPhone,text:message});await selections.updateOne({_id:selectionKey,pharmacyId:account.pharmacy._id},{$set:{notificationStatus:'sent',notifiedAt:new Date()}});}
+      catch{await selections.updateOne({_id:selectionKey,pharmacyId:account.pharmacy._id},{$set:{notificationStatus:'failed'}});throw fail(502,'The selection was reviewed, but the WhatsApp notification could not be confirmed. Check the test chat before retrying.');}
+      return json(200,{success:true,status});
+    }
     if(path==='prescriptions'){
       const account=await requireAccount(),prescriptions=db.collection('prescriptions');
       if(method==='GET'){
