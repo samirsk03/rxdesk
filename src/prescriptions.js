@@ -92,6 +92,8 @@ export function publicPrescription(prescription) {
       status: line.status,
       verifiedAt: line.verifiedAt || null
     })),
-    createdAt: prescription.createdAt
+    createdAt: prescription.createdAt,
+    deliveryStatus: prescription.delivery?.status || null,
+    deliveredAt: prescription.delivery?.sentAt || null
   };
 }
