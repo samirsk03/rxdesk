@@ -246,7 +246,7 @@ export function formatVisionReply(rawLines) {
 }
 
 export function graphSender({ token, version, fetcher = fetch }) {
-  if (!token || !/^v\\d+\\.\\d+$/.test(version)) throw Error('Set WhatsApp access token and Graph API version');
+  if (!token || !/^v\d+\.\d+$/.test(version)) throw Error('Set WhatsApp access token and Graph API version');
   return async ({ phone, to, text, interactive }) => {
     const payload = {
       messaging_product: 'whatsapp',
