@@ -70,7 +70,7 @@ async function start() {
     savePrescriptionDraft
   });
 
-  const port = Number(e.PORT || 3001);
+  const port = Number(e.WHATSAPP_QUEUE_PORT || 3001);
   server.listen(port, '127.0.0.1', () => {
     console.log(
       'RxDesk WhatsApp pharmacist-queue test listener on 127.0.0.1:' + port +
