@@ -126,7 +126,7 @@ export default function ConnectWhatsAppPage() {
         <h1>Connect WhatsApp.</h1>
         <p className="muted">Connect this pharmacy's own WhatsApp Business number. Customers will continue messaging that number directly.</p>
         <label>Six-digit registration PIN
-          <input inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={event => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="Create or enter a 6-digit PIN"/>
+          <input inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={event => setPin(event.target.value.replace(/[^0-9]/g, '').slice(0, 6))} placeholder="Create or enter a 6-digit PIN"/>
         </label>
         <p className="small">For standard Cloud API onboarding, Meta requires a six-digit two-step verification PIN. It is sent only during registration and is not stored by RxDesk. If you use WhatsApp Business App coexistence, the PIN is not used.</p>
         <button className="primaryButton" onClick={connect} disabled={busy || !sdkReady}>{busy ? 'Connecting…' : sdkReady ? 'Continue with Meta' : 'Loading Meta login…'}</button>
