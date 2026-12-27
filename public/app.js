@@ -439,7 +439,6 @@ function renderPrescriptions() {
       card.append(actions); panel.append(card);
     });
     if (
-      prescription.source === 'whatsapp_test' &&
       prescription.deliveryStatus !== 'sent' &&
       !prescription.deliveryStatus &&
       prescription.status === 'verified' &&
@@ -503,14 +502,17 @@ async function matchPrescriptionInventory(prescriptionId, panel) {
       resultsBox.append(card);
     });
     const exact = result.matching.lines.some(line => line.status === 'exact_match_needs_quantity_review');
-    if (exact) {
+    const prescription = prescriptions.find(item => item.id === prescriptionId);
+    if (exact && prescription?.source === 'whatsapp_test') {
       resultsBox.append(element('p', 'Only exact matches can be sent. Review every selected quantity. The server rechecks pharmacy inventory, stock and current price before sending. This is a list only—not an order; stock is not deducted.', 'helper-text'));
       const approve = element('button', 'Approve & send list to WhatsApp', 'button button-primary');
       approve.type = 'button';
       approve.addEventListener('click', () => approvePrescriptionList(prescriptionId, resultsBox));
       resultsBox.append(approve);
+    } else if (exact) {
+      resultsBox.append(element('p', 'Preliminary only. Confirm selling quantity and availability manually. No stock reserved; payment disabled.', 'helper-text'));
     } else {
-      resultsBox.append(element('p', 'No exact inventory matches are available to send. No substitutions are suggested.', 'helper-text'));
+      resultsBox.append(element('p', 'No exact inventory matches are available. No substitutions are suggested.', 'helper-text'));
     }
     notify('Inventory matches loaded. Select the items and quantities you have reviewed.');
   } catch (error) {
