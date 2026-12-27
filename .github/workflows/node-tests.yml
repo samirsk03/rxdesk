@@ -10,6 +10,7 @@ on:
     branches:
       - main
       - feature/pharmacy-admin-panel
+      - feature/whatsapp-tenant-connections
 
 permissions:
   contents: read
@@ -31,6 +32,8 @@ jobs:
           node --check src/server.js
           node --check src/auth.js
           node --check src/database.js
+          node --check src/api-handler.js
+          node --check src/meta-embedded-signup.js
           node --check public/app.js
       - name: Run tests
         run: npm test
