@@ -13,7 +13,7 @@ import { graphSender, parseTenants } from './whatsapp.js';
 import { decryptWhatsAppToken, getWhatsAppConnectionByPhoneNumberId, getWhatsAppConnectionByPharmacyId, publicWhatsAppConnection, normalizePhoneNumberId } from './whatsapp-connections.js';
 import { processWhatsAppQueue } from './whatsapp-vercel.js';
 import { buildMedicineSelectionMessage } from './whatsapp-selection.js';
-import { createSignupState, completeMetaEmbeddedSignup } from './meta-embedded-signup.js';
+import { createSignupState, completeMetaEmbeddedSignup, normalizeEmbeddedSignupResult } from './meta-embedded-signup.js';
 
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const json=(status,data,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -111,6 +111,8 @@ export async function handleApiRequest(request){
       const account=await requireAccount(),input=await readJson(request);
       if(typeof input?.state!=='string'||input.state.length<32||input.state.length>200)throw fail(400,'Signup state is invalid.');
       if(typeof input?.code!=='string'||input.code.length<10||input.code.length>4096)throw fail(400,'Meta authorization code is missing.');
+      let signupDetails;try{signupDetails=normalizeEmbeddedSignupResult(input.signupResult);}catch(error){throw fail(400,error.message);}
+      if(!signupDetails.coexistence&&!/^\\d{6}$/.test(input.pin||''))throw fail(400,'Enter a six-digit WhatsApp registration PIN.');
       const stateHash=createHash('sha256').update(input.state).digest('hex');
       const state=await db.collection('whatsapp_signup_states').findOneAndDelete({
         stateHash,pharmacyId:account.pharmacy._id,expiresAt:{$gt:new Date()}
