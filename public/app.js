@@ -405,8 +405,11 @@ function renderPrescriptions() {
     const sourceLabel = prescription.source === 'whatsapp_test' ? 'WHATSAPP TEST · ' : 'SYNTHETIC TEST · ';
     title.append(element('p', sourceLabel + new Date(prescription.createdAt).toLocaleString(), 'eyebrow'));
     title.append(element('h2', prescription.draftLabel || 'Prescription'));
-    const statusText = prescription.deliveryStatus === 'sent' ? 'sent to customer' : prescription.status.replaceAll('_',' ');
-    heading.append(title, element('span', statusText, 'stock-badge ' + (prescription.deliveryStatus === 'sent' || prescription.status === 'verified' ? 'available' : 'low')));
+    const statusText = prescription.deliveryStatus === 'sent' ? 'sent to customer'
+      : prescription.deliveryStatus === 'send_failed' ? 'send not confirmed'
+      : prescription.deliveryStatus === 'sending' ? 'sending'
+      : prescription.status.replaceAll('_',' ');
+    heading.append(title, element('span', statusText, 'stock-badge ' + (prescription.deliveryStatus === 'sent' || (!prescription.deliveryStatus && prescription.status === 'verified') ? 'available' : 'low')));
     panel.append(heading);
     prescription.lines.forEach(line => {
       const card = element('div', undefined, 'prescription-line');
@@ -456,6 +459,8 @@ function renderPrescriptions() {
     }
     if (prescription.deliveryStatus === 'sent') {
       panel.append(element('p', 'The approved test list was sent to the original allowlisted WhatsApp recipient. No order or stock deduction was created.', 'helper-text'));
+    } else if (prescription.deliveryStatus === 'send_failed' || prescription.deliveryStatus === 'sending') {
+      panel.append(element('p', 'WhatsApp delivery is not confirmed. This prescription is locked to prevent duplicate messages. Check the test chat before taking any further action.', 'helper-text'));
     }
     list.append(panel);
   });
