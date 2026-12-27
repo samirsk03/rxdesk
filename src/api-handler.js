@@ -9,6 +9,7 @@ import { makeSyntheticPrescription, applyLineDecision, publicPrescription } from
 import { matchVerifiedPrescription } from './matching.js';
 import { getDatabase } from './vercel-db.js';
 import { graphSender, parseTenants } from './whatsapp.js';
+import { processWhatsAppQueue } from './whatsapp-vercel.js';
 
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const json=(status,data,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -172,6 +173,12 @@ export async function handleApiRequest(request){
       const saved=await prescriptions.findOneAndUpdate({_id:id,pharmacyId:account.pharmacy._id,status:'pending_review',updatedAt:current.updatedAt},{$set:update},{returnDocument:'after'});
       if(!saved)throw fail(409,'The prescription changed. Refresh and try again.');
       return json(200,{prescription:publicPrescription(saved)});
+    }
+    if(method==='POST'&&path==='whatsapp/retry'){
+      const account=await requireAccount(),events=db.collection('whatsapp_events');
+      await events.updateMany({pharmacySlug:account.pharmacy.slug,status:'failed'},{$set:{status:'retry',attempts:0,nextAttemptAt:new Date(),updatedAt:new Date()}});
+      const results=await processWhatsAppQueue(db,5,account.pharmacy.slug);
+      return json(200,{processed:results.length,results});
     }
     throw fail(404,'Not found.');
   }catch(error){
