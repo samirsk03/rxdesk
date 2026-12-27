@@ -142,6 +142,8 @@ test('queue mode saves a pharmacist-review draft and does not send the AI transc
     savePrescriptionDraft: async draft => {
       assert.equal(draft.pharmacySlug, 'a');
       assert.equal(draft.sourceMessageKey, '101:queued-message');
+      assert.equal(draft.sourcePhoneNumberId, '101');
+      assert.equal(draft.customerPhone, '919999999999');
       assert.equal(draft.lines[0].name, 'Sample A');
       assert.equal(draft.lines[0].quantity, 10);
     }
