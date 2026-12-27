@@ -66,7 +66,8 @@ export async function handleApiRequest(request){
       const account=await findAccount();return json(200,account?{authenticated:true,...safeAccount(account.user,account.pharmacy)}:{authenticated:false});
     }
     if(method==='POST'&&path==='auth/register'){
-      const input=validateRegistration(await readJson(request)),passwordHash=await hashPassword(input.owner.password),now=new Date();
+      let input;try{input=validateRegistration(await readJson(request));}catch(error){throw fail(400,error.message);}
+      const passwordHash=await hashPassword(input.owner.password),now=new Date();
       const pharmacy={_id:new ObjectId(),slug:makePharmacySlug(input.pharmacy.name),name:input.pharmacy.name,ownerName:input.owner.name,email:input.owner.email,phone:input.owner.phone,address:input.pharmacy.address,drugLicenseNumber:input.pharmacy.drugLicenseNumber,drugLicenseStatus:'unverified',status:'active',createdAt:now,updatedAt:now};
       const user={_id:new ObjectId(),pharmacyId:pharmacy._id,name:input.owner.name,email:input.owner.email,phone:input.owner.phone,passwordHash,role:'owner',status:'active',createdAt:now,updatedAt:now};
       const transaction=client.startSession();
