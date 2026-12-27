@@ -5,12 +5,8 @@ import { validateLines } from './core.js';
 
 const safeTokenEqual=(a,b)=>{
   const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));
-  return x.length===y.length&&x.length>0&& (awaitlessEqual(x,y));
+  return x.length===y.length&&x.length>0&&timingSafeEqual(x,y);
 };
-function awaitlessEqual(a,b){
-  // Constant-time comparison is provided by Node's crypto module.
-  return timingSafeEqual(a,b);
-}
 import { timingSafeEqual } from 'node:crypto';
 
 export function verifyWhatsAppWebhook(url, expectedToken) {
@@ -44,6 +40,7 @@ export async function enqueueWhatsAppWebhook(request, db) {
 }
 
 export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
+  if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw new Error('WhatsApp queue processing is restricted to Preview test deployments.');
   const events=db.collection('whatsapp_events'),pharmacies=db.collection('pharmacies'),prescriptions=db.collection('prescriptions');
   const token=process.env.WHATSAPP_ACCESS_TOKEN,version=process.env.WHATSAPP_GRAPH_VERSION;
   const send=graphSender({token,version}),download=graphMediaDownloader({token,version});
