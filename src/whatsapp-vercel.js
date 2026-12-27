@@ -2,6 +2,7 @@ import { ObjectId } from 'mongodb';
 import { graphMediaDownloader, graphSender, extractMessages, parseTenants, validSignature } from './whatsapp.js';
 import { extract } from './vision.js';
 import { validateLines } from './core.js';
+import { buildMedicineSelectionMessage, buildQuantitySelectionMessage, buildSelectionActionsMessage, parseSelectionReply } from './whatsapp-selection.js';
 
 const safeTokenEqual=(a,b)=>{
   const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));
@@ -32,7 +33,7 @@ export async function enqueueWhatsAppWebhook(request, db) {
     try{
       await events.updateOne({messageKey:message.key},{$setOnInsert:{
         messageKey:message.key,kind:message.kind,phone:message.phone,to:message.to,
-        pharmacySlug:message.pharmacySlug,image:message.image||null,text:message.text||null,
+        pharmacySlug:message.pharmacySlug,image:message.image||null,text:message.text||null,interactiveId:message.interactiveId||null,
         status:'pending',attempts:0,createdAt:now,updatedAt:now
       }},{upsert:true});
     }catch(error){if(error?.code!==11000)throw error;}
@@ -58,6 +59,46 @@ export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
     try{
       if(event.kind==='text'){
         await send({phone:event.phone,to:event.to,text:event.text});
+      }else if(event.kind==='interactive'){
+        const reply=parseSelectionReply({type:'interactive',interactive:{type:'list_reply',list_reply:{id:event.interactiveId},button_reply:{id:event.interactiveId}}});
+        if(!reply) throw new Error('Unsupported interactive selection.');
+        const prescription=await prescriptions.findOne({_id:new ObjectId(reply.prescriptionId),source:'whatsapp_test',sourcePhoneNumberId:event.phone,customerPhone:event.to,pharmacyId:{$exists:true},'delivery.status':'sent'});
+        const pharmacy=prescription?await pharmacies.findOne({_id:prescription.pharmacyId,slug:event.pharmacySlug,status:'active'}):null;
+        if(!prescription||!pharmacy||prescription.pharmacyId.toString()!==pharmacy._id.toString()) throw new Error('Selection is not linked to an active test prescription for this pharmacy.');
+        const approved=prescription.delivery.approvedItems||[];
+        const selectionKey=event.phone+':'+event.to+':'+reply.prescriptionId;
+        const selections=db.collection('whatsapp_selections');
+        let state=await selections.findOne({_id:selectionKey,pharmacyId:pharmacy._id});
+        if(!state){
+          if(reply.action!=='choose_medicine') throw new Error('Start by choosing a medicine.');
+          await selections.updateOne({_id:selectionKey},{$setOnInsert:{pharmacyId:pharmacy._id,pharmacySlug:event.pharmacySlug,phoneNumberId:event.phone,customerPhone:event.to,prescriptionId:prescription._id,status:'selecting',items:[],createdAt:new Date(),updatedAt:new Date()}},{upsert:true});
+          state=await selections.findOne({_id:selectionKey,pharmacyId:pharmacy._id});
+        }
+        if(state.status!=='selecting') throw new Error('This selection is no longer open.');
+        if(reply.action==='choose_medicine'){
+          const item=approved.find(x=>x.lineId===reply.lineId);
+          if(!item||!Number.isSafeInteger(item.stock)||item.stock<1) throw new Error('That medicine is not available in the approved list.');
+          await selections.updateOne({_id:selectionKey,status:'selecting'},{$set:{pendingLineId:item.lineId,updatedAt:new Date()}});
+          await send({phone:event.phone,to:event.to,interactive:buildQuantitySelectionMessage(reply.prescriptionId,item.lineId,item)});
+        }else if(reply.action==='choose_quantity'){
+          const item=approved.find(x=>x.lineId===reply.lineId),quantity=reply.quantity;
+          if(!item||state.pendingLineId!==reply.lineId||quantity<1||quantity>Math.min(10,item.stock)) throw new Error('That quantity choice is invalid or expired.');
+          const chosen={lineId:item.lineId,sku:item.sku,name:item.name,strength:item.strength,form:item.form,quantity,unit:item.unit,pricePaise:item.pricePaise};
+          const items=[...(state.items||[]).filter(x=>x.lineId!==item.lineId),chosen];
+          await selections.updateOne({_id:selectionKey,status:'selecting',pendingLineId:item.lineId},{$set:{items,pendingLineId:null,updatedAt:new Date()}});
+          await send({phone:event.phone,to:event.to,interactive:buildSelectionActionsMessage(reply.prescriptionId,items.length)});
+        }else if(reply.action==='add'){
+          if(!(state.items||[]).length) throw new Error('Choose at least one medicine first.');
+          await send({phone:event.phone,to:event.to,interactive:buildMedicineSelectionMessage(reply.prescriptionId,approved)});
+        }else if(reply.action==='submit'){
+          if(!(state.items||[]).length||state.pendingLineId) throw new Error('Finish choosing a quantity before submitting.');
+          const saved=await selections.findOneAndUpdate({_id:selectionKey,status:'selecting',pendingLineId:null},{$set:{status:'pending_pharmacist_review',submittedAt:new Date(),updatedAt:new Date()}},{returnDocument:'after'});
+          if(!saved) throw new Error('Selection changed. Please try again.');
+          await send({phone:event.phone,to:event.to,text:'Your medicine selection has been sent to the pharmacist for review. This is not an order yet. No stock has been reserved and no payment has been taken.'});
+        }else if(reply.action==='cancel'){
+          await selections.updateOne({_id:selectionKey,status:'selecting'},{$set:{status:'cancelled',cancelledAt:new Date(),updatedAt:new Date()}});
+          await send({phone:event.phone,to:event.to,text:'Your medicine selection was cancelled. No order was created.'});
+        }
       }else if(event.kind==='image'){
         if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw new Error('WhatsApp image processing is restricted to Preview test deployments.');
         const imageData=await download(event.image),lines=validateLines(await extract(imageData));
