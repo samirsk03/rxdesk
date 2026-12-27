@@ -388,7 +388,7 @@ export function createAdminServer({
         return send(res, 200, { matching });
       }
 
-      const approvalRequest = path.match(/^\\/api\\/prescriptions\\/([a-f0-9]{24})\\/approve-send$/i);
+      const approvalRequest = path.match(/^\/api\/prescriptions\/([a-f0-9]{24})\/approve-send$/i);
       if (req.method === 'POST' && approvalRequest) {
         const account = await requireAccount(req);
         const [, prescriptionId] = approvalRequest;
