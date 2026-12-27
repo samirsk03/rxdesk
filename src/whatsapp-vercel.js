@@ -11,7 +11,7 @@ import { timingSafeEqual } from 'node:crypto';
 
 export function verifyWhatsAppWebhook(url, expectedToken) {
   const mode=url.searchParams.get('hub.mode'),token=url.searchParams.get('hub.verify_token'),challenge=url.searchParams.get('hub.challenge');
-  if(mode!=='subscribe'||!safeTokenEqual(token,expectedToken)||!challenge||!/^\\d{1,100}$/.test(challenge))return null;
+  if(mode!=='subscribe'||!safeTokenEqual(token,expectedToken)||!challenge||!/^\d{1,100}$/.test(challenge))return null;
   return challenge;
 }
 
