@@ -305,6 +305,7 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
             const medicines = await readImage(imageDataUrl);
             stage = 'format_vision_reply';
             if (savePrescriptionDraft) {
+              stage = 'save_pharmacist_queue_draft';
               await savePrescriptionDraft({
                 pharmacySlug: message.pharmacySlug,
                 sourceMessageKey: message.key,
@@ -321,6 +322,7 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
               stage,
               ...safeErrorDetails(error)
             });
+            if (savePrescriptionDraft && stage === 'save_pharmacist_queue_draft') throw error;
             reply = IMAGE_READING_FAILED_REPLY;
           }
         }
