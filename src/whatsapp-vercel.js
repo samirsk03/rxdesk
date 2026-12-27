@@ -43,7 +43,7 @@ export async function enqueueWhatsAppWebhook(request, db) {
 
 export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
   if(process.env.VERCEL_ENV==='production'||process.env.WHATSAPP_TEST_MODE!=='true')throw new Error('WhatsApp queue processing is restricted to Preview test deployments.');
-  const events=db.collection('whatsapp_events'),pharmacies=db.collection('pharmacies'),prescriptions=db.collection('prescriptions');
+  const events=db.collection('whatsapp_events'),pharmacies=db.collection('pharmacies'),prescriptions=db.collection('prescriptions'),inventory=db.collection('inventory');
   const token=process.env.WHATSAPP_ACCESS_TOKEN,version=process.env.WHATSAPP_GRAPH_VERSION;
   const send=graphSender({token,version}),download=graphMediaDownloader({token,version});
   const tenants=parseTenants(process.env.WHATSAPP_TENANTS_JSON);
@@ -83,6 +83,8 @@ export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
         }else if(reply.action==='choose_quantity'){
           const item=approved.find(x=>x.lineId===reply.lineId),quantity=reply.quantity;
           if(!item||state.pendingLineId!==reply.lineId||quantity<1||quantity>Math.min(10,item.stock)) throw new Error('That quantity choice is invalid or expired.');
+          const liveItem=await inventory.findOne({pharmacyId:pharmacy._id,sku:item.sku});
+          if(!liveItem||liveItem.name!==item.name||liveItem.strength!==item.strength||liveItem.form!==item.form||liveItem.pricePaise!==item.pricePaise||quantity>liveItem.stock) throw new Error('Inventory or price changed. Please contact the pharmacy for an updated list.');
           const chosen={lineId:item.lineId,sku:item.sku,name:item.name,strength:item.strength,form:item.form,quantity,unit:item.unit,pricePaise:item.pricePaise};
           const items=[...(state.items||[]).filter(x=>x.lineId!==item.lineId),chosen];
           await selections.updateOne({_id:selectionKey,status:'selecting',pendingLineId:item.lineId},{$set:{items,pendingLineId:null,updatedAt:new Date()}});
