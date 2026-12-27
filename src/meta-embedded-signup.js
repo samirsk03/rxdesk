@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 const GRAPH_BASE = version => 'https://graph.facebook.com/' + version;
-const cleanId = value => typeof value === 'string' && /^\d{5,30}$/.test(value) ? value : null;
+const cleanId = value => typeof value === 'string' && /^[0-9]{5,30}$/.test(value) ? value : null;
 
 export function createSignupState() {
   const state = randomBytes(32).toString('base64url');
@@ -28,7 +28,7 @@ export function normalizeEmbeddedSignupResult(value) {
 }
 
 async function graphRequest(version, path, { token, method = 'GET', params = {}, body } = {}) {
-  const url = new URL(GRAPH_BASE(version) + '/' + path.replace(/^\//, ''));
+  const url = new URL(GRAPH_BASE(version) + '/' + path);
   for (const [key, value] of Object.entries(params)) if (value != null) url.searchParams.set(key, String(value));
   if (token) url.searchParams.set('access_token', token);
   const response = await fetch(url, {
@@ -49,10 +49,10 @@ async function graphRequest(version, path, { token, method = 'GET', params = {},
 
 export async function completeMetaEmbeddedSignup({ code, signupResult, pin, appId, appSecret, graphVersion }) {
   if (typeof code !== 'string' || code.length < 10 || code.length > 4096) throw new Error('Meta authorization code is invalid.');
-  if (!/^\d{5,30}$/.test(appId || '') || typeof appSecret !== 'string' || !appSecret) throw new Error('Meta app credentials are not configured.');
-  if (!/^v\d+\.\d+$/.test(graphVersion || '')) throw new Error('WhatsApp Graph API version is not configured.');
+  if (!/^[0-9]{5,30}$/.test(appId || '') || typeof appSecret !== 'string' || !appSecret) throw new Error('Meta app credentials are not configured.');
+  if (!/^v[0-9]+[.][0-9]+$/.test(graphVersion || '')) throw new Error('WhatsApp Graph API version is not configured.');
   const signup = normalizeEmbeddedSignupResult(signupResult);
-  if (!signup.coexistence && !/^\d{6}$/.test(pin || '')) throw new Error('Enter a six-digit WhatsApp registration PIN.');
+  if (!signup.coexistence && !/^[0-9]{6}$/.test(pin || '')) throw new Error('Enter a six-digit WhatsApp registration PIN.');
 
   const exchanged = await graphRequest(graphVersion, 'oauth/access_token', {
     params: { client_id: appId, client_secret: appSecret, code }
