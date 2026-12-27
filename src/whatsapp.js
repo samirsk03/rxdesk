@@ -104,6 +104,11 @@ export function extractMessages(payload, tenants) {
               sha256: message.image?.sha256
             }
           });
+        } else if (message.type === 'interactive') {
+          const reply = message.interactive?.list_reply || message.interactive?.button_reply;
+          if (typeof reply?.id === 'string' && reply.id.length <= 200) {
+            found.push({ ...base, kind: 'interactive', interactiveId: reply.id });
+          }
         } else {
           found.push({ ...base, kind: 'text', text: replyFor(message, tenant) });
         }
@@ -241,18 +246,21 @@ export function formatVisionReply(rawLines) {
 }
 
 export function graphSender({ token, version, fetcher = fetch }) {
-  if (!token || !/^v\d+\.\d+$/.test(version)) throw Error('Set WhatsApp access token and Graph API version');
-  return async ({ phone, to, text }) => {
+  if (!token || !/^v\\d+\\.\\d+$/.test(version)) throw Error('Set WhatsApp access token and Graph API version');
+  return async ({ phone, to, text, interactive }) => {
+    const payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to,
+      ...(interactive ? { type: 'interactive', interactive } : {
+        type: 'text',
+        text: { preview_url: false, body: text }
+      })
+    };
     const response = await fetcher('https://graph.facebook.com/' + version + '/' + phone + '/messages', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to,
-        type: 'text',
-        text: { preview_url: false, body: text }
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(8000)
     });
     if (!response.ok) throw await providerError(response, 'Meta message send failed', 'META_MESSAGE_SEND_FAILED');
