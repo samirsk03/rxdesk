@@ -88,7 +88,7 @@ export default function HomePage(){
   }
 
   return <main className="shell">
-    <header className="topbar"><a className="brand" href="/"><span className="brandMark">Rx</span><span><strong>RxDesk</strong><small>PHARMACY OPERATIONS</small></span></a><div className="topActions"><span className="status"><i/>{status}</span>{account&&<button className="quietButton" onClick={signOut} disabled={busy}>Sign out</button>}</div></header>
+    <header className="topbar"><a className="brand" href="/"><span className="brandMark">Rx</span><span><strong>RxDesk</strong><small>PHARMACY OPERATIONS</small></span></a><div className="topActions"><span className="status"><i/>{status}</span>{account&&<><a className="quietButton" href="/connect-whatsapp">Connect WhatsApp</a><button className="quietButton" onClick={signOut} disabled={busy}>Sign out</button></>}</div></header>
     {!account?<section className="authWrap"><div className="authCard">
       <p className="eyebrow">PHARMACY WORKSPACE</p><h1>{mode==='login'?'Welcome to RxDesk.':'Register your pharmacy.'}</h1><p className="muted">{mode==='login'?'Sign in to manage your pharmacy. Customers continue to use WhatsApp.':'Create a pharmacy workspace. Licence status remains unverified until checked.'}</p>
       {mode==='login'?<form onSubmit={signIn}>
