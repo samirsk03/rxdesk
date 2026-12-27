@@ -43,7 +43,7 @@ export async function enqueueWhatsAppWebhook(request, db) {
   return Response.json({received:true,queued:messages.length},{status:200,headers:{'Cache-Control':'no-store'}});
 }
 
-export async function processWhatsAppQueue(db, limit=5) {
+export async function processWhatsAppQueue(db, limit=5, pharmacySlug=null) {
   const events=db.collection('whatsapp_events'),pharmacies=db.collection('pharmacies'),prescriptions=db.collection('prescriptions');
   const token=process.env.WHATSAPP_ACCESS_TOKEN,version=process.env.WHATSAPP_GRAPH_VERSION;
   const send=graphSender({token,version}),download=graphMediaDownloader({token,version});
@@ -52,7 +52,7 @@ export async function processWhatsAppQueue(db, limit=5) {
   for(let i=0;i<limit;i++){
     const now=new Date();
     const event=await events.findOneAndUpdate(
-      {status:{$in:['pending','retry']},$or:[{nextAttemptAt:{$exists:false}},{nextAttemptAt:{$lte:now}}]},
+      {status:{$in:['pending','retry']},...(pharmacySlug?{pharmacySlug}:{}),$or:[{nextAttemptAt:{$exists:false}},{nextAttemptAt:{$lte:now}}]},
       {$set:{status:'processing',updatedAt:now},$inc:{attempts:1}},
       {sort:{createdAt:1},returnDocument:'after'}
     );
