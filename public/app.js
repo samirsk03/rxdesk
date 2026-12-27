@@ -434,8 +434,76 @@ function renderPrescriptions() {
       } else actions.append(element('span', line.status === 'verified' ? 'Verified by pharmacist' : 'Rejected', 'stock-badge ' + (line.status === 'verified' ? 'available' : 'out')));
       card.append(actions); panel.append(card);
     });
+    if (
+      prescription.status === 'verified' &&
+      prescription.lines.length > 0 &&
+      prescription.lines.every(line => line.status === 'verified')
+    ) {
+      const actions = element('div', undefined, 'panel-actions');
+      const matchButton = element('button', 'Match Inventory', 'button button-primary');
+      matchButton.type = 'button';
+      matchButton.dataset.matchButton = 'true';
+      matchButton.addEventListener('click', () =>
+        matchPrescriptionInventory(prescription.id, panel)
+      );
+      const resultsBox = element('div');
+      resultsBox.dataset.matchResults = 'true';
+      resultsBox.hidden = true;
+      panel.append(actions, resultsBox);
+      actions.append(matchButton);
+    }
     list.append(panel);
   });
+}
+
+async function matchPrescriptionInventory(prescriptionId, panel) {
+  const button = panel.querySelector('[data-match-button]');
+  const resultsBox = panel.querySelector('[data-match-results]');
+  button.disabled = true;
+  button.textContent = 'Matching...';
+  resultsBox.replaceChildren();
+  resultsBox.hidden = true;
+
+  try {
+    const result = await api(
+      '/api/prescriptions/' + prescriptionId + '/match-inventory',
+      'POST'
+    );
+    resultsBox.hidden = false;
+    resultsBox.append(element('h3', 'Preliminary inventory matches'));
+
+    result.matching.lines.forEach(line => {
+      const card = element('div', undefined, 'prescription-line');
+      card.append(element('strong', line.medicineName || 'Medicine'));
+
+      if (line.status === 'exact_match_needs_quantity_review') {
+        card.append(
+          element('p', 'Exact match · SKU: ' + line.sku),
+          element('p', 'Stock: ' + line.stock + ' ' + line.sellingUnit),
+          element('p', 'Price per ' + line.sellingUnit + ': ' + money(line.pricePaise)),
+          element('p', line.reason, 'helper-text')
+        );
+      } else {
+        card.append(
+          element('p', line.status.replaceAll('_', ' '), 'stock-badge low'),
+          element('p', line.reason, 'helper-text')
+        );
+      }
+      resultsBox.append(card);
+    });
+
+    resultsBox.append(element(
+      'p',
+      'Preliminary only. Confirm selling quantity and availability manually. No stock reserved; payment disabled.',
+      'helper-text'
+    ));
+    notify('Inventory matching completed. Pharmacist review is still required.');
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Match Inventory';
+  }
 }
 
 async function refreshPrescriptions(showMessage = false) {
