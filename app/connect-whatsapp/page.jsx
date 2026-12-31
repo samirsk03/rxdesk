@@ -26,7 +26,10 @@ export default function ConnectWhatsAppPage() {
       let host = '';
       try { host = new URL(event.origin).hostname; } catch { return; }
       if (host !== 'facebook.com' && !host.endsWith('.facebook.com')) return;
-      const data = event.data;
+      let data = event.data;
+      if (typeof data === 'string') {
+        try { data = JSON.parse(data); } catch { return; }
+      }
       if (!data || data.type !== 'WA_EMBEDDED_SIGNUP') return;
       if (data.event === 'CANCEL') {
         setBusy(false);
