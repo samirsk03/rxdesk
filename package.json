@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test",
-    "start:whatsapp": "node --env-file-if-exists=.env src/whatsapp-server.js"
+    "start:whatsapp": "node --env-file-if-exists=.env src/whatsapp-server.js",
+    "start:whatsapp:queue": "node --env-file-if-exists=.env src/whatsapp-queue-server.js"
   },
   "engines": {
     "node": ">=22.16.0"

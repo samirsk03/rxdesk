@@ -68,7 +68,8 @@ async function run(fn, overrides = {}) {
     tenants,
     send: overrides.send ?? (async message => calls.push(message)),
     downloadImage,
-    readImage
+    readImage,
+    savePrescriptionDraft: overrides.savePrescriptionDraft ?? null
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -128,6 +129,33 @@ test('image is retrieved in memory, read by Vision and returned as a draft', () 
     assert.match(calls[0].text, /Qty 10 tablet/);
     assert.match(calls[0].text, /not a quote or an order/);
     assert.equal(JSON.stringify(calls).includes('private-image'), false);
+  }));
+
+test('queue mode saves a pharmacist-review draft and does not send the AI transcription to the customer', () =>
+  run(async ({ post, calls }) => {
+    const response = await post(event('101', '919999999999', 'image', 'queued-message'));
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].text, /added to the pharmacist review queue/);
+    assert.doesNotMatch(calls[0].text, /Sample A/);
+  }, {
+    savePrescriptionDraft: async draft => {
+      assert.equal(draft.pharmacySlug, 'a');
+      assert.equal(draft.sourceMessageKey, '101:queued-message');
+      assert.equal(draft.sourcePhoneNumberId, '101');
+      assert.equal(draft.customerPhone, '919999999999');
+      assert.equal(draft.lines[0].name, 'Sample A');
+      assert.equal(draft.lines[0].quantity, 10);
+    }
+  }));
+
+test('queue persistence failure returns 502 so Meta can retry and sends no success acknowledgement', () =>
+  run(async ({ post, calls }) => {
+    const response = await post(event('101', '919999999999', 'image', 'retry-message'));
+    assert.equal(response.status, 502);
+    assert.equal(calls.length, 0);
+  }, {
+    savePrescriptionDraft: async () => { throw Error('private database detail'); }
   }));
 
 test('Vision failure returns a safe reply without exposing provider errors', () =>

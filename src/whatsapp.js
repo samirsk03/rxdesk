@@ -93,7 +93,7 @@ export function extractMessages(payload, tenants) {
         if (typeof message?.id !== 'string' || !message.id || message.id.length > 512 ||
           typeof message.from !== 'string' || !tenant.testRecipients.has(message.from)) continue;
 
-        const base = { key: phone + ':' + message.id, phone, to: message.from };
+        const base = { key: phone + ':' + message.id, phone, to: message.from, pharmacySlug: tenant.slug };
         if (message.type === 'image') {
           found.push({
             ...base,
@@ -259,9 +259,11 @@ export function graphSender({ token, version, fetcher = fetch }) {
   };
 }
 
-export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, downloadImage, readImage = null, now = Date.now }) {
+export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, downloadImage, readImage = null, savePrescriptionDraft = null, now = Date.now }) {
   if (!verifyToken || !appSecret || !tenants?.size || typeof send !== 'function' ||
-    typeof downloadImage !== 'function' || (readImage !== null && typeof readImage !== 'function')) {
+    typeof downloadImage !== 'function' || (readImage !== null && typeof readImage !== 'function') ||
+    (savePrescriptionDraft !== null && typeof savePrescriptionDraft !== 'function') ||
+    (savePrescriptionDraft && !readImage)) {
     throw Error('WhatsApp test config is incomplete');
   }
 
@@ -302,7 +304,19 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
             stage = 'openai_vision_read';
             const medicines = await readImage(imageDataUrl);
             stage = 'format_vision_reply';
-            reply = formatVisionReply(medicines);
+            if (savePrescriptionDraft) {
+              stage = 'save_pharmacist_queue_draft';
+              await savePrescriptionDraft({
+                pharmacySlug: message.pharmacySlug,
+                sourceMessageKey: message.key,
+                sourcePhoneNumberId: message.phone,
+                customerPhone: message.to,
+                lines: medicines
+              });
+              reply = 'Your test prescription was received and added to the pharmacist review queue. A pharmacist must verify every line. No quote or order has been created. Synthetic test data only.';
+            } else {
+              reply = formatVisionReply(medicines);
+            }
           } catch (error) {
             // Log only the failed stage, error class and HTTP status. Never log
             // provider response bodies, image data, tokens or patient content.
@@ -310,6 +324,7 @@ export function createWhatsAppServer({ verifyToken, appSecret, tenants, send, do
               stage,
               ...safeErrorDetails(error)
             });
+            if (savePrescriptionDraft && stage === 'save_pharmacist_queue_draft') throw error;
             reply = IMAGE_READING_FAILED_REPLY;
           }
         }

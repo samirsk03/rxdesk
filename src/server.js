@@ -18,6 +18,7 @@ import { connectDatabase } from './database.js';
 import { validateInventory } from './core.js';
 import { makeSyntheticPrescription, applyLineDecision, publicPrescription } from './prescriptions.js';
 import { matchVerifiedPrescription } from './matching.js';
+import { parseTenants, graphSender } from './whatsapp.js';
 
 const MAX_BODY_BYTES = 7_100_000;
 const staticFiles = {
@@ -92,7 +93,9 @@ export function createAdminServer({
   db,
   client,
   secureCookies = false,
-  publicAppUrl = process.env.PUBLIC_APP_URL || ''
+  publicAppUrl = process.env.PUBLIC_APP_URL || '',
+  sendWhatsApp = null,
+  whatsappTenants = new Map()
 }) {
   if (!db || !client) throw new Error('MongoDB database and client are required.');
 
@@ -385,6 +388,100 @@ export function createAdminServer({
         return send(res, 200, { matching });
       }
 
+      const approvalRequest = path.match(/^\/api\/prescriptions\/([a-f0-9]{24})\/approve-send$/i);
+      if (req.method === 'POST' && approvalRequest) {
+        const account = await requireAccount(req);
+        const [, prescriptionId] = approvalRequest;
+        const prescription = await prescriptions.findOne({
+          _id: new ObjectId(prescriptionId),
+          pharmacyId: account.pharmacy._id
+        });
+        if (!prescription) throw fail(404, 'Prescription not found.');
+        if (prescription.source !== 'whatsapp_test') throw fail(403, 'Only allowlisted WhatsApp test prescriptions can be sent in this development build.');
+        if (prescription.status !== 'verified' || !prescription.lines?.length ||
+            prescription.lines.some(line => line.status !== 'verified')) {
+          throw fail(409, 'Verify every prescription line before approval.');
+        }
+        if (prescription.delivery?.status) throw fail(409, 'A send attempt already exists for this prescription. Refresh the queue.');
+        if (typeof sendWhatsApp !== 'function' || !prescription.sourcePhoneNumberId || !prescription.customerPhone) {
+          throw fail(503, 'WhatsApp test sending is not configured for this prescription.');
+        }
+        const tenant = whatsappTenants.get(prescription.sourcePhoneNumberId);
+        if (!tenant || tenant.slug !== account.pharmacy.slug || !tenant.testRecipients.has(prescription.customerPhone)) {
+          throw fail(403, 'The original customer is not an allowlisted test recipient for this pharmacy.');
+        }
+        const input = await readJson(req);
+        if (!Array.isArray(input?.items) || input.items.length < 1 || input.items.length > prescription.lines.length) {
+          throw fail(400, 'Select at least one verified medicine for the approved list.');
+        }
+        const selected = [];
+        const seen = new Set();
+        const requestedBySku = new Map();
+        for (const choice of input.items) {
+          if (!choice || typeof choice.lineId !== 'string' || typeof choice.sku !== 'string' || seen.has(choice.lineId)) {
+            throw fail(400, 'The approved medicine selection is invalid.');
+          }
+          seen.add(choice.lineId);
+          const line = prescription.lines.find(item => item.lineId === choice.lineId && item.status === 'verified');
+          if (!line) throw fail(400, 'Only verified prescription lines can be approved.');
+          const quantity = Number(choice.quantity);
+          if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 10000) {
+            throw fail(400, 'Each approved quantity must be a whole number from 1 to 10,000.');
+          }
+          const item = await inventory.findOne({ pharmacyId: account.pharmacy._id, sku: choice.sku });
+          if (!item || item.name.trim().toLowerCase() !== line.medicineName.trim().toLowerCase() ||
+              item.strength.trim().toLowerCase() !== line.strength.trim().toLowerCase() ||
+              item.form.trim().toLowerCase() !== line.form.trim().toLowerCase()) {
+            throw fail(409, 'An approved item no longer matches the verified prescription and inventory. Match inventory again.');
+          }
+          const combinedQuantity = (requestedBySku.get(item.sku) || 0) + quantity;
+          if (combinedQuantity > item.stock) throw fail(409, 'Approved quantity exceeds current stock for ' + item.name + '.');
+          requestedBySku.set(item.sku, combinedQuantity);
+          selected.push({
+            lineId: line.lineId, sku: item.sku, name: item.name, strength: item.strength,
+            form: item.form, quantity, unit: item.unit, pricePaise: item.pricePaise
+          });
+        }
+        const totalPaise = selected.reduce((sum, item) => sum + item.quantity * item.pricePaise, 0);
+        if (!Number.isSafeInteger(totalPaise)) throw fail(400, 'The approved total is too large.');
+        const money = paise => '₹' + (paise / 100).toFixed(2);
+        const message = [
+          'Pharmacist-reviewed medicine list from ' + account.pharmacy.name + ':',
+          '',
+          ...selected.map((item, index) =>
+            (index + 1) + '. ' + item.name + ' ' + item.strength + ' (' + item.form + ')' +
+            '\\n   Qty: ' + item.quantity + ' ' + item.unit +
+            ' × ' + money(item.pricePaise) + ' = ' + money(item.quantity * item.pricePaise)
+          ),
+          '',
+          'Total: ' + money(totalPaise),
+          '',
+          'This is a pharmacist-approved availability and price list, not an order. Reply to the pharmacy to confirm.'
+        ].join('\\n');
+        const now = new Date();
+        const claimed = await prescriptions.findOneAndUpdate(
+          { _id: prescription._id, pharmacyId: account.pharmacy._id, status: 'verified', 'delivery.status': { $exists: false } },
+          { $set: { delivery: { status: 'sending', approvedItems: selected, totalPaise, approvedBy: account.user._id, approvedAt: now, message }, updatedAt: now },
+            $push: { audit: { action: 'whatsapp_test_list_approved', userId: account.user._id, at: now } } },
+          { returnDocument: 'after' }
+        );
+        if (!claimed) throw fail(409, 'This prescription has already been approved or changed. Refresh the queue.');
+        try {
+          await sendWhatsApp({ phone: prescription.sourcePhoneNumberId, to: prescription.customerPhone, text: message });
+        } catch {
+          await prescriptions.updateOne(
+            { _id: prescription._id, pharmacyId: account.pharmacy._id, 'delivery.status': 'sending' },
+            { $set: { 'delivery.status': 'send_failed', 'delivery.failedAt': new Date() } }
+          );
+          throw fail(502, 'The WhatsApp send could not be confirmed. The prescription is locked against duplicate sends; check the test chat before taking further action.');
+        }
+        await prescriptions.updateOne(
+          { _id: prescription._id, pharmacyId: account.pharmacy._id, 'delivery.status': 'sending' },
+          { $set: { 'delivery.status': 'sent', 'delivery.sentAt': new Date() } }
+        );
+        return send(res, 200, { success: true, deliveryStatus: 'sent' });
+      }
+
       const prescriptionMatch = path.match(/^\/api\/prescriptions\/([a-f0-9]{24})\/lines\/([a-f0-9]{24})$/i);
       if (req.method === 'PATCH' && prescriptionMatch) {
         const account = await requireAccount(req);
@@ -432,11 +529,16 @@ async function start() {
   );
   const secureCookies = process.env.NODE_ENV === 'production' ||
     process.env.COOKIE_SECURE === 'true';
+  const whatsappTenants = process.env.WHATSAPP_TENANTS_JSON
+    ? parseTenants(process.env.WHATSAPP_TENANTS_JSON)
+    : new Map();
+  const sendWhatsApp = process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_GRAPH_VERSION
+    ? graphSender({ token: process.env.WHATSAPP_ACCESS_TOKEN, version: process.env.WHATSAPP_GRAPH_VERSION })
+    : null;
   const server = createAdminServer({
-    db,
-    client,
-    secureCookies,
-    publicAppUrl: process.env.PUBLIC_APP_URL || ''
+    db, client, secureCookies,
+    publicAppUrl: process.env.PUBLIC_APP_URL || '',
+    sendWhatsApp, whatsappTenants
   });
   const port = Number(process.env.PORT || 3000);
   const host = process.env.HOST || '127.0.0.1';
