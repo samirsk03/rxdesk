@@ -22,7 +22,9 @@ export async function getDatabase(){
         db.collection('whatsapp_events').createIndex({status:1,createdAt:1}),
         db.collection('whatsapp_selections').createIndex({pharmacyId:1,status:1,submittedAt:-1}),
         db.collection('whatsapp_connections').createIndex({phoneNumberId:1},{unique:true}),
-        db.collection('whatsapp_connections').createIndex({pharmacyId:1,status:1,updatedAt:-1})
+        db.collection('whatsapp_connections').createIndex({pharmacyId:1,status:1,updatedAt:-1}),
+        db.collection('whatsapp_signup_states').createIndex({stateHash:1},{unique:true}),
+        db.collection('whatsapp_signup_states').createIndex({expiresAt:1},{expireAfterSeconds:0})
       ]);
       await db.command({ping:1});return {client,db};
     }).catch(error=>{globalThis[cacheKey]=null;throw error;});

@@ -1,4 +1,5 @@
 import { ObjectId } from 'mongodb';
+import { createHash } from 'node:crypto';
 import {
   clearSessionCookie, createSessionToken, hashPassword, hashSessionToken,
   makePharmacySlug, parseCookies, SESSION_MAX_AGE_SECONDS, sessionCookie,
@@ -12,6 +13,7 @@ import { graphSender, parseTenants } from './whatsapp.js';
 import { decryptWhatsAppToken, getWhatsAppConnectionByPhoneNumberId, getWhatsAppConnectionByPharmacyId, publicWhatsAppConnection, normalizePhoneNumberId } from './whatsapp-connections.js';
 import { processWhatsAppQueue } from './whatsapp-vercel.js';
 import { buildMedicineSelectionMessage } from './whatsapp-selection.js';
+import { createSignupState, completeMetaEmbeddedSignup, normalizeEmbeddedSignupResult } from './meta-embedded-signup.js';
 
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const json=(status,data,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -91,6 +93,58 @@ export async function handleApiRequest(request){
       return json(200,{success:true},{'Set-Cookie':clearSessionCookie(secureCookies())});
     }
 
+    if(method==='POST'&&path==='whatsapp/embedded-signup/start'){
+      const account=await requireAccount();
+      if(!process.env.META_APP_ID||!process.env.META_EMBEDDED_SIGNUP_CONFIG_ID||
+         !process.env.META_APP_SECRET||!process.env.WHATSAPP_TOKEN_ENCRYPTION_KEY||
+         !/^v[0-9]+[.][0-9]+$/.test(process.env.WHATSAPP_GRAPH_VERSION||'')) {
+        throw fail(503,'Meta Embedded Signup is not configured for this Preview deployment.');
+      }
+      const {state,stateHash}=createSignupState(),now=new Date();
+      await db.collection('whatsapp_signup_states').insertOne({
+        stateHash,pharmacyId:account.pharmacy._id,createdAt:now,
+        expiresAt:new Date(now.getTime()+10*60*1000)
+      });
+      return json(200,{state,appId:process.env.META_APP_ID,configId:process.env.META_EMBEDDED_SIGNUP_CONFIG_ID,graphVersion:process.env.WHATSAPP_GRAPH_VERSION});
+    }
+    if(method==='POST'&&path==='whatsapp/embedded-signup/complete'){
+      const account=await requireAccount(),input=await readJson(request);
+      if(typeof input?.state!=='string'||input.state.length<32||input.state.length>200)throw fail(400,'Signup state is invalid.');
+      if(typeof input?.code!=='string'||input.code.length<10||input.code.length>4096)throw fail(400,'Meta authorization code is missing.');
+      let signupDetails;try{signupDetails=normalizeEmbeddedSignupResult(input.signupResult);}catch(error){throw fail(400,error.message);}
+      if(!signupDetails.coexistence&&!/^[0-9]{6}$/.test(input.pin||''))throw fail(400,'Enter a six-digit WhatsApp registration PIN.');
+      const stateHash=createHash('sha256').update(input.state).digest('hex');
+      const state=await db.collection('whatsapp_signup_states').findOneAndDelete({
+        stateHash,pharmacyId:account.pharmacy._id,expiresAt:{$gt:new Date()}
+      });
+      if(!state)throw fail(401,'This signup session expired or was already used. Start again.');
+      let connected;
+      try{
+        connected=await completeMetaEmbeddedSignup({
+          code:input.code,signupResult:input.signupResult,pin:input.pin,
+          appId:process.env.META_APP_ID,appSecret:process.env.META_APP_SECRET,
+          graphVersion:process.env.WHATSAPP_GRAPH_VERSION
+        });
+      }catch(error){
+        const message=typeof error?.message==='string'?error.message:'Meta onboarding failed.';
+        throw fail(message.includes('not configured')?503:502,message);
+      }
+      try{
+        const publicConnection=await createWhatsAppConnection(db,{
+          pharmacyId:account.pharmacy._id,wabaId:connected.wabaId,
+          phoneNumberId:connected.phoneNumberId,displayPhoneNumber:connected.displayPhoneNumber,
+          verifiedName:connected.verifiedName,accessToken:connected.accessToken
+        });
+        await db.collection('whatsapp_connections').updateOne(
+          {pharmacyId:account.pharmacy._id,phoneNumberId:connected.phoneNumberId},
+          {$set:{businessId:connected.businessId,coexistence:connected.coexistence,lastOnboardingAt:new Date()}}
+        );
+        return json(200,{success:true,connection:publicConnection,coexistence:connected.coexistence});
+      }catch(error){
+        if(error?.message?.includes('already connected'))throw fail(409,error.message);
+        throw error;
+      }
+    }
     if(method==='GET'&&path==='whatsapp/connections'){
       const account=await requireAccount();
       const rows=await getWhatsAppConnectionByPharmacyId(db,account.pharmacy._id);

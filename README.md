@@ -148,3 +148,22 @@ This increment establishes persistent pharmacy accounts and tenant-scoped invent
 - Per-pharmacy WhatsApp onboarding and encrypted Meta credentials
 
 Do not enter real prescriptions, patient details or other sensitive health information into this development build. Do not use AI output as a dispensing instruction, substitute recommendation or clinical decision.
+
+
+## Pharmacy WhatsApp onboarding (Preview)
+
+The pharmacy workspace now includes a Meta Embedded Signup entry point at `/connect-whatsapp`. Each authenticated pharmacy starts a one-time signup session; the server exchanges Meta's authorization code, validates the business token and permissions, confirms the selected phone number belongs to the shared Messaging account, subscribes the app to that account's webhooks, and encrypts the token before saving the tenant connection.
+
+Configure these environment variables on the **Preview** deployment only while testing:
+
+- `META_APP_ID` — Meta app ID (not the Embedded Signup configuration ID).
+- `META_EMBEDDED_SIGNUP_CONFIG_ID` — Facebook Login for Business configuration ID created for WhatsApp Embedded Signup v4/v5.
+- `META_APP_SECRET` — existing server-only Meta app secret.
+- `WHATSAPP_GRAPH_VERSION` — supported Graph API version, for example the version used by the Meta app.
+- `WHATSAPP_TOKEN_ENCRYPTION_KEY` — existing base64-encoded 32-byte AES-256-GCM key.
+
+The launch page opts into Embedded Signup v5 and accepts both v5 `messaging_account_ids` and v4 `waba_id` session payloads. Standard Cloud API onboarding requires a six-digit registration PIN entered by the pharmacy owner; it is sent to Meta for registration and is not stored. WhatsApp Business App coexistence skips number registration.
+
+**Meta prerequisites:** accept the Tech Provider terms, configure Facebook Login for Business with WhatsApp Embedded Signup, allow the Preview domain in the Meta app's OAuth settings, subscribe the app to the required WhatsApp webhook fields (including `messages` and `account_update`), and obtain Advanced Access/App Review approval before onboarding external pharmacies. Tech Providers must also ensure the pharmacy adds a payment method to its Messaging account before it can send messages.
+
+This code does not enable Production sending. Preview testing still requires Meta app roles/test assets, valid callback/webhook configuration, and an end-to-end test. Never put the app secret or access tokens in browser code or repository files.
