@@ -1,18 +1,27 @@
 {
   "name": "rxdesk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node --env-file-if-exists=.env src/server.js",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "start:legacy": "node --env-file-if-exists=.env src/server.js",
+    "start:whatsapp:legacy": "node --env-file-if-exists=.env src/whatsapp-queue-server.js",
+    "start:whatsapp:queue": "node --env-file-if-exists=.env src/whatsapp-queue-server.js",
     "test": "node --test",
-    "start:whatsapp": "node --env-file-if-exists=.env src/whatsapp-server.js",
-    "start:whatsapp:queue": "node --env-file-if-exists=.env src/whatsapp-queue-server.js"
+    "lint": "eslint ."
   },
-  "engines": {
-    "node": ">=22.16.0"
-  },
+  "engines": { "node": ">=22.16.0" },
   "dependencies": {
-    "mongodb": "^7.10.1"
+    "mongodb": "^7.10.1",
+    "next": "^16.1.1",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.2",
+    "eslint-config-next": "^16.1.1"
   }
 }
